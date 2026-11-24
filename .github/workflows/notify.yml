@@ -1,0 +1,50 @@
+name: gufo-notify
+
+on:
+  workflow_call:
+    secrets:
+      gufo-token:
+        description: PAT able to create repository_dispatch events on the gufo-* repositories
+        required: true
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Dispatch dep-updated to direct dependents
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # github context is the caller's repository; deps.yaml is read from
+          # gufo-ci at the exact ref this workflow was pinned to (job context).
+          curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
+            "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/deps.yaml" -o deps.yaml
+          name="${REPO##*/}"
+          deps=$(node -e '
+            const fs = require("fs");
+            const map = {};
+            for (const m of fs.readFileSync("deps.yaml", "utf8").matchAll(/^([A-Za-z0-9.\-]+):\s*\[([^\]]*)\]/gm)) {
+              map[m[1]] = m[2].split(",").map(s => s.trim()).filter(Boolean);
+            }
+            console.log((map[process.argv[1]] ?? []).join(" "));
+          ' "$name")
+          if [ -z "$deps" ]; then
+            echo "No direct dependents recorded for $name."
+            exit 0
+          fi
+          for d in $deps; do
+            echo "Dispatching dep-updated to JDziurlaj/$d"
+            curl -sf -X POST \
+              -H "Authorization: Bearer $GUFO_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/JDziurlaj/$d/dispatches" \
+              -d "{\"event_type\":\"dep-updated\",\"client_payload\":{\"repo\":\"$name\",\"sha\":\"$SHA\"}}"
+          done

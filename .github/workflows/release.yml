@@ -1,0 +1,55 @@
+name: gufo-release
+
+on:
+  workflow_call:
+    secrets:
+      gufo-token:
+        description: PAT with read access to the JDziurlaj gufo-* repositories
+        required: true
+
+jobs:
+  gate:
+    # Runs the full gate on exactly the commit the tag points at
+    # (the caller's github context carries the tag ref).
+    uses: JDziurlaj/gufo-ci/.github/workflows/gate.yml@v1
+    secrets:
+      gufo-token: ${{ secrets.gufo-token }}
+
+  release:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Assemble release artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          # Optional repo-owned publication entry point.
+          # Convention: ci/publish.ps1 writes the published tree to release/published/.
+          if [ -f ci/publish.ps1 ]; then
+            pwsh -NoProfile -File ci/publish.ps1
+          else
+            echo "No ci/publish.ps1; attaching ontology/ as-is."
+          fi
+          src=ontology
+          if [ -d release/published ]; then src=release/published; fi
+          if [ -d "$src" ]; then
+            (cd "$src" && zip -qr "$GITHUB_WORKSPACE/release-artifacts/ontology-turtle.zip" .)
+          fi
+
+      - name: Create GitHub Release (only when the gate is green)
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          export GH_TOKEN="$GUFO_TOKEN"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --clobber
+          else
+            gh release create "$TAG" release-artifacts/* --title "$TAG" --generate-notes
+          fi

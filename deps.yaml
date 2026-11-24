@@ -1,0 +1,11 @@
+# gufo-* family dependency graph — direct dependents per repository.
+# Single source of truth for cascade fan-out (gufo-notify workflow).
+# This is the inverse of each repository's ci/upstream.lock; keep the two in sync.
+# The graph must stay acyclic: a DAG rooted at gufo-markup.
+# Verify with: node scripts/lint-deps.mjs
+
+gufo-coverage: [gufo-harness, gufo-markup, gufo-sgml, gufo-dsssl, gufo-hytime, gufo-grove, gufo-xml1.0, gufo-xmlns, gufo-xpath10, gufo-spec-archetype]
+gufo-harness: [gufo-markup, gufo-sgml, gufo-dsssl, gufo-hytime, gufo-grove, gufo-xml1.0, gufo-xmlns, gufo-xpath10, gufo-spec-archetype]
+gufo-markup: [gufo-sgml, gufo-dsssl, gufo-hytime, gufo-grove, gufo-xml1.0, gufo-xmlns, gufo-xpath10, gufo-spec-archetype]
+gufo-sgml: [gufo-dsssl, gufo-hytime, gufo-grove, gufo-xml1.0]
+gufo-xml1.0: [gufo-xmlns, gufo-xpath10]

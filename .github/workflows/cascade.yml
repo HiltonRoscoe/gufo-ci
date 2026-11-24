@@ -1,0 +1,69 @@
+name: gufo-cascade
+
+on:
+  workflow_call:
+    inputs:
+      dep:
+        description: Upstream repository name that changed (e.g. gufo-sgml)
+        required: true
+        type: string
+      sha:
+        description: The merged commit SHA of the upstream change
+        required: true
+        type: string
+    secrets:
+      gufo-token:
+        description: PAT with contents write and pull-request write access
+        required: true
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.gufo-token }}
+
+      - name: Bump pin and open auto-merge PR
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+          DEP: ${{ inputs.dep }}
+          SHA: ${{ inputs.sha }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -f ci/upstream.lock ] || ! grep -q "^$DEP=" ci/upstream.lock; then
+            echo "::error::$DEP is not pinned in ci/upstream.lock; nothing to cascade."
+            exit 1
+          fi
+          curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
+            "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/bump-lock.mjs" -o bump-lock.mjs
+          node bump-lock.mjs ci/upstream.lock "$DEP" "$SHA"
+          short=$(printf '%s' "$SHA" | cut -c1-10)
+          branch="dep-bump/$DEP-$short"
+          git config user.name "gufo-ci cascade"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -B "$branch"
+          git add ci/upstream.lock
+          if git diff --cached --quiet; then
+            echo "Pin for $DEP is already at $SHA; nothing to bump."
+            exit 0
+          fi
+          git commit -q -m "Bump $DEP pin to $SHA (cascade)"
+          git push -q -f origin "$branch"
+          export GH_TOKEN="$GUFO_TOKEN"
+          if [ "$(gh pr list --head "$branch" --state open --json number -q 'length')" -gt 0 ]; then
+            echo "Existing bump PR for $branch updated to $SHA."
+          else
+            gh pr create --base main --head "$branch" \
+              --title "Bump $DEP pin to $short" \
+              --body "Cascade from $DEP@$short. Auto-merges when the gate is green." \
+              --auto --merge \
+            || gh pr create --base main --head "$branch" \
+              --title "Bump $DEP pin to $short" \
+              --body "Cascade from $DEP@$short. Auto-merge is not enabled on this repository; merge when green."
+          fi

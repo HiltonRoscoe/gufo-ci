@@ -1,0 +1,111 @@
+name: gufo-gate
+
+on:
+  workflow_call:
+    secrets:
+      gufo-token:
+        description: PAT with read access to the JDziurlaj gufo-* repositories
+        required: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch pinned upstreams and bridge sibling paths
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f ci/upstream.lock ]; then
+            echo "No ci/upstream.lock; gating this repository standalone."
+            exit 0
+          fi
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$GUFO_TOKEN" | base64 -w0)"
+          while IFS='=' read -r name ref || [ -n "$name" ]; do
+            name=$(printf '%s' "$name" | tr -d '\r' | sed -e 's/[[:space:]]*$//')
+            ref=$(printf '%s' "$ref" | tr -d '\r' | sed -e 's/[[:space:]]*$//')
+            case "$name" in ''|'#'*) continue ;; esac
+            if [ -z "$ref" ]; then echo "::error::empty pin for $name"; exit 1; fi
+            dir="upstream/$name"
+            rm -rf "$dir"
+            git init -q "$dir"
+            git -C "$dir" -c "http.https://github.com/.extraheader=$auth" \
+              fetch -q --depth 1 "https://github.com/JDziurlaj/$name.git" "$ref"
+            git -C "$dir" checkout -q FETCH_HEAD
+            if [ "$name" != "gufo-coverage" ] && [ "$name" != "gufo-harness" ]; then
+              # actions/checkout cannot place repositories outside $GITHUB_WORKSPACE,
+              # but the gate tests resolve siblings via PROJECT_ROOT/../gufo-<name>.
+              # The runner layout /home/runner/work/<repo>/<repo> mirrors local
+              # development, so a symlink bridge restores the sibling convention.
+              ln -sfn "$GITHUB_WORKSPACE/$dir" "$GITHUB_WORKSPACE/../$name"
+              echo "Bridged sibling ../$name at $ref"
+            else
+              echo "Staged Maven upstream $name at $ref"
+            fi
+          done < ci/upstream.lock
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Install pinned Maven upstreams (coverage, then harness)
+        run: |
+          set -euo pipefail
+          # sh ./mvnw: the wrapper runs without depending on the exec bit
+          # (repositories are authored on Windows).
+          if [ -f upstream/gufo-coverage/pom.xml ]; then
+            sh ./mvnw -q -B -ntp -f upstream/gufo-coverage/pom.xml -DskipTests install
+          fi
+          if [ -f upstream/gufo-harness/pom.xml ]; then
+            sh ./mvnw -q -B -ntp -f upstream/gufo-harness/pom.xml -DskipTests install
+          fi
+
+      - name: Gate (this repository's own mvnw test)
+        run: sh ./mvnw -B -ntp test
+
+      - name: PDF guard (ISO copyright policy)
+        run: |
+          set -euo pipefail
+          if [ ! -f ci/policy.properties ]; then exit 0; fi
+          policy=$(grep -E '^copyright-policy=' ci/policy.properties | head -n1 | cut -d= -f2- | tr -d '\r')
+          if [ "$policy" != "iso" ]; then
+            echo "copyright-policy=$policy; PDF guard off."
+            exit 0
+          fi
+          pdfs=$(git ls-files '*.pdf')
+          if [ -n "$pdfs" ]; then
+            echo "::error::PDFs are committed; the iso policy forbids them:"
+            echo "$pdfs"
+            exit 1
+          fi
+          echo "PDF guard passed: no PDFs committed."
+
+      - name: Coverage summary
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -f ontology/coverage.ttl ]; then
+            echo "No ontology/coverage.ttl; skipping coverage summary."
+            exit 0
+          fi
+          if [ -z "$WF_REPO" ] || [ -z "$WF_SHA" ]; then
+            echo "job context unavailable; skipping coverage summary."
+            exit 0
+          fi
+          curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
+            "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/coverage-summary.mjs" \
+            -o coverage-summary.mjs
+          {
+            echo "## Clause coverage"
+            node coverage-summary.mjs ontology/coverage.ttl
+          } >> "$GITHUB_STEP_SUMMARY"
