@@ -102,9 +102,15 @@ jobs:
             echo "job context unavailable; skipping coverage summary."
             exit 0
           fi
-          curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
-            "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/coverage-summary.mjs" \
-            -o coverage-summary.mjs
+          status=$(curl -sS -o coverage-summary.mjs -w "%{http_code}" \
+            -H "Authorization: Bearer $GUFO_TOKEN" \
+            -H "Accept: application/vnd.github.raw+json" \
+            -H "X-GitHub-Api-Version: 2026-03-10" \
+            "https://api.github.com/repos/${WF_REPO}/contents/scripts/coverage-summary.mjs?ref=${WF_SHA}")
+          if [ "$status" != "200" ]; then
+            echo "::error::coverage-summary.mjs download returned HTTP ${status}"
+            exit 1
+          fi
           {
             echo "## Clause coverage"
             node coverage-summary.mjs ontology/coverage.ttl
