@@ -4,14 +4,14 @@ on:
   workflow_call:
     secrets:
       gufo-token:
-        description: PAT with read access to the JDziurlaj gufo-* repositories
+        description: PAT with read access to the HiltonRoscoe gufo-* repositories
         required: true
 
 jobs:
   gate:
     # Runs the full gate on exactly the commit the tag points at
     # (the caller's github context carries the tag ref).
-    uses: JDziurlaj/gufo-ci/.github/workflows/gate.yml@v1
+    uses: HiltonRoscoe/gufo-ci/.github/workflows/gate.yml@v1
     secrets:
       gufo-token: ${{ secrets.gufo-token }}
 

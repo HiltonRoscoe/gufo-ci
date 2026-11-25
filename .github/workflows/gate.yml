@@ -4,7 +4,7 @@ on:
   workflow_call:
     secrets:
       gufo-token:
-        description: PAT with read access to the JDziurlaj gufo-* repositories
+        description: PAT with read access to the HiltonRoscoe gufo-* repositories
         required: true
 
 jobs:
@@ -35,7 +35,7 @@ jobs:
             rm -rf "$dir"
             git init -q "$dir"
             git -C "$dir" -c "http.https://github.com/.extraheader=$auth" \
-              fetch -q --depth 1 "https://github.com/JDziurlaj/$name.git" "$ref"
+              fetch -q --depth 1 "https://github.com/HiltonRoscoe/$name.git" "$ref"
             git -C "$dir" checkout -q FETCH_HEAD
             if [ "$name" != "gufo-coverage" ] && [ "$name" != "gufo-harness" ]; then
               # actions/checkout cannot place repositories outside $GITHUB_WORKSPACE,
