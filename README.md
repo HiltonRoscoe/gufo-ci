@@ -1,6 +1,6 @@
 # gufo-ci
 
-Shared CI/CD for the `gufo-*` ontology family: four reusable workflows that every family repository calls from thin per-repo workflow files. Private repository; access policy must be set to "Accessible from repositories owned by user.
+Shared CI/CD for the `gufo-*` ontology family: five reusable workflows that every family repository calls from thin per-repo workflow files. Private repository; access policy must be set to "Accessible from repositories owned by user.
 
 ## The family standard
 
@@ -15,11 +15,20 @@ Shared CI/CD for the `gufo-*` ontology family: four reusable workflows that ever
 | Workflow | Called from | Purpose |
 |---|---|---|
 | gate.yml | every repo's `.github/workflows/gate.yml` | fetch pinned upstreams, bridge siblings, install coverage + harness, `./mvnw test`, PDF guard, coverage summary |
-| notify.yml | the gate caller's `notify` job (main pushes only) | dispatch `dep-updated` to direct dependents |
+| notify.yml | the gate caller's `notify` job (default-branch pushes only) | dispatch `dep-updated` to direct dependents |
 | cascade.yml | every repo's `.github/workflows/cascade.yml` (repository_dispatch) | bump the pin, open an auto-merge PR |
 | release.yml | every repo's `.github/workflows/release.yml` (v* tags) | gate on the tag, then create the Release |
+| pages.yml | every repo's `.github/workflows/pages.yml` (after a green gate on the default branch) | render `ci/viz.json` with pinned gufo-viz and deploy the HTML when a private Pages site already exists |
 
 Required check name on `main` is `gate / gate` (caller job id + this repo's job name) — keep both ids stable.
+
+## Diagram pages
+
+`pages.yml` runs only from a caller. It checks out the ontology commit, and when `ci/viz.json` is present it builds the pinned `gufo-viz` commit and writes one self-contained `index.html`. The file lists T-box modules. Coverage, clauses, glossaries, and A-boxes stay out of that file. There is no `--strict`: mapping warnings are the limitations panel.
+
+Deployment is separate from rendering. The job asks the Pages API about this repository. No site, or no permission to read one: the run stays green and keeps the HTML as the `gufo-viz-site` artifact. A site whose `public` field is true is left untouched, so a diagram is not published on the open internet. A site with `public: false` receives `index.html`. This workflow does not create or enable a Pages site.
+
+`gufo-viz` is not an entry in `deps.yaml` or `ci/upstream.lock`. The renderer SHA is the `viz-ref` default in `pages.yml`. A red pages run does not fail `gate / gate`.
 
 ## Sibling bridging
 

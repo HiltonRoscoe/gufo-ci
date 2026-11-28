@@ -1,0 +1,152 @@
+name: gufo-pages
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: Ontology commit to render
+        required: true
+        type: string
+      viz-ref:
+        description: gufo-viz commit to build
+        required: false
+        type: string
+        default: 18d35bc3985e077572dcdf821bb8f851f125d7ea
+    secrets:
+      gufo-token:
+        description: PAT with read access to HiltonRoscoe/gufo-viz
+        required: true
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: write
+    outputs:
+      deploy: ${{ steps.decision.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Look for ci/viz.json
+        id: prep
+        run: |
+          set -euo pipefail
+          if [ -f ci/viz.json ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "ci/viz.json present."
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "No ci/viz.json; nothing to draw."
+            echo "### Diagram" >> "$GITHUB_STEP_SUMMARY"
+            echo "No \`ci/viz.json\`. Skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@v5
+        if: steps.prep.outputs.ready == 'true'
+        with:
+          repository: HiltonRoscoe/gufo-viz
+          ref: ${{ inputs.viz-ref }}
+          token: ${{ secrets.gufo-token }}
+          path: viz
+
+      - uses: actions/setup-node@v4
+        if: steps.prep.outputs.ready == 'true'
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: viz/package-lock.json
+
+      - name: Build gufo-viz
+        if: steps.prep.outputs.ready == 'true'
+        working-directory: viz
+        run: npm ci && npm run build
+
+      - name: Render HTML
+        if: steps.prep.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          node viz/dist/cli.js render \
+            --config ci/viz.json \
+            --input-root ontology \
+            --format html \
+            -o site/index.html
+
+      - uses: actions/upload-artifact@v4
+        if: steps.prep.outputs.ready == 'true'
+        with:
+          name: gufo-viz-site
+          path: site/index.html
+          if-no-files-found: error
+
+      - name: Decide whether Pages can take the diagram
+        id: pages
+        if: steps.prep.outputs.ready == 'true'
+        env:
+          TOKEN: ${{ github.token }}
+          VIZ_REF: ${{ inputs.viz-ref }}
+        run: |
+          set -euo pipefail
+          code="000"
+          public=""
+          if curl -sS -o pages.json -w "%{http_code}" \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" > code.txt; then
+            code=$(cat code.txt)
+          fi
+          if [ -s pages.json ]; then
+            public=$(jq -r '.public // empty' pages.json || true)
+          fi
+          deploy=false
+          reason="Pages is not configured (HTTP ${code}). The diagram stays on this run as the gufo-viz-site artifact."
+          if [ "$code" = "200" ] && [ "$public" = "false" ]; then
+            deploy=true
+            reason="Private Pages site found. Deploying."
+          elif [ "$code" = "200" ] && [ "$public" = "true" ]; then
+            reason="Pages site is public. The diagram is not deployed."
+          fi
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+          echo "$reason"
+          {
+            echo "### Diagram"
+            echo "gufo-viz \`$VIZ_REF\`"
+            echo ""
+            echo "$reason"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.pages.outputs.deploy == 'true'
+        with:
+          path: site
+
+      - name: Record deploy decision
+        id: decision
+        if: success()
+        run: |
+          if [ "${{ steps.pages.outputs.deploy }}" = "true" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    needs: render
+    if: needs.render.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

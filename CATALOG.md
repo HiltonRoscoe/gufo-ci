@@ -15,7 +15,7 @@ Index of the `gufo-*` family. Manually curated; mirrors [deps.yaml](deps.yaml) a
 | gufo-xmlns | W3C XML Namespaces ontology | gufo-coverage, gufo-harness, gufo-markup, gufo-xml1.0 | w3c | main | v0.1.0 (bootstrap) |
 | gufo-xpath10 | W3C XPath 1.0 ontology | gufo-coverage, gufo-harness, gufo-markup, gufo-xml1.0 | w3c | main | v0.1.0 (bootstrap) |
 | gufo-spec-archetype | Maven archetype for new spec repositories | gufo-coverage, gufo-harness, gufo-markup | none | main | v0.1.0 (bootstrap) |
-| gufo-viz | Turtle → OntoUML visualization (Node; out of CI scope for now) | — | — | main | — |
+| gufo-viz | Turtle → OntoUML visualization (Node). `pages.yml` pins a commit and renders `ci/viz.json`; not a Maven upstream | — | — | main | — |
 
 Dependency edges (verified in code, confirmed by the owner): sgml → markup; dsssl, hytime, grove, xml1.0 → markup, sgml; xmlns, xpath10 → markup, xml1.0; every spec → coverage, harness (Maven); archetype → coverage, harness, markup (self-test generates a spec that gates against markup).
 
