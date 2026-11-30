@@ -1,11 +1,31 @@
 # gufo-* family dependency graph — direct dependents per repository.
 # Single source of truth for cascade fan-out (gufo-notify workflow).
-# This is the inverse of each repository's ci/upstream.lock; keep the two in sync.
-# The graph must stay acyclic: a DAG rooted at gufo-markup.
+# This is the inverse of each repository's root ci/upstream.lock; keep the two in sync.
+# The archetype template lock is not a repository and is not included.
+# The graph must stay acyclic.
 # Verify with: node scripts/lint-deps.mjs
 
-gufo-coverage: [gufo-harness, gufo-markup, gufo-sgml, gufo-dsssl, gufo-hytime, gufo-grove, gufo-xml1.0, gufo-xmlns, gufo-xpath10, gufo-spec-archetype]
-gufo-harness: [gufo-markup, gufo-sgml, gufo-dsssl, gufo-hytime, gufo-grove, gufo-xml1.0, gufo-xmlns, gufo-xpath10, gufo-spec-archetype]
-gufo-markup: [gufo-sgml, gufo-dsssl, gufo-hytime, gufo-grove, gufo-xml1.0, gufo-xmlns, gufo-xpath10, gufo-spec-archetype]
-gufo-sgml: [gufo-dsssl, gufo-hytime, gufo-grove, gufo-xml1.0]
-gufo-xml1.0: [gufo-xmlns, gufo-xpath10]
+gufo-citation: [gufo-c14n11-20, gufo-dsssl, gufo-exi, gufo-harness, gufo-scxml, gufo-soap12, gufo-ttml2, gufo-wsdl20, gufo-xkms2, gufo-xlink11, gufo-xml-stylesheet, gufo-xml11, gufo-xmlbase, gufo-xmldsig11, gufo-xmlenc11, gufo-xmlns11, gufo-xop10, gufo-xpath1.0, gufo-xpointer, gufo-xproc, gufo-xsd10-mapping, gufo-xsd11-datatypes, gufo-xsd11-structures, gufo-xsl11, gufo-xslt10-20-mapping, gufo-xslt30]
+gufo-coverage: [gufo-bcp47-langtags, gufo-c14n11-20, gufo-charmod, gufo-dsssl, gufo-exi, gufo-fo31, gufo-grove, gufo-harness, gufo-hytime, gufo-infoset, gufo-markup, gufo-mathml, gufo-rfc3629-utf8, gufo-rfc3986-uri, gufo-rfc3987-iri, gufo-rfc5234-abnf, gufo-rfc7303-xmlmedia, gufo-scxml, gufo-serialization31, gufo-sgml, gufo-soap12, gufo-spec-archetype, gufo-svg11-mapping, gufo-svg2, gufo-ttml2, gufo-uax15-norm, gufo-wsdl20, gufo-xdm31, gufo-xinclude11, gufo-xkms2, gufo-xlink11, gufo-xml-entity-names, gufo-xml-stylesheet, gufo-xml1.0, gufo-xml11, gufo-xmlbase, gufo-xmldsig11, gufo-xmlenc11, gufo-xmlid, gufo-xmlns, gufo-xmlns11, gufo-xmlschema-ref, gufo-xop10, gufo-xpath-fulltext, gufo-xpath1.0, gufo-xpath20-mapping, gufo-xpath31, gufo-xpointer, gufo-xproc, gufo-xquery-semantics, gufo-xquery-update, gufo-xquery10-mapping, gufo-xquery31, gufo-xqueryx, gufo-xsd10-mapping, gufo-xsd11-datatypes, gufo-xsd11-structures, gufo-xsl11, gufo-xslt10-20-mapping, gufo-xslt30]
+gufo-harness: [gufo-bcp47-langtags, gufo-c14n11-20, gufo-charmod, gufo-dsssl, gufo-exi, gufo-fo31, gufo-grove, gufo-hytime, gufo-infoset, gufo-markup, gufo-mathml, gufo-rfc3629-utf8, gufo-rfc3986-uri, gufo-rfc3987-iri, gufo-rfc5234-abnf, gufo-rfc7303-xmlmedia, gufo-scxml, gufo-serialization31, gufo-sgml, gufo-soap12, gufo-spec-archetype, gufo-svg11-mapping, gufo-svg2, gufo-ttml2, gufo-uax15-norm, gufo-wsdl20, gufo-xdm31, gufo-xinclude11, gufo-xkms2, gufo-xlink11, gufo-xml-entity-names, gufo-xml-stylesheet, gufo-xml1.0, gufo-xml11, gufo-xmlbase, gufo-xmldsig11, gufo-xmlenc11, gufo-xmlid, gufo-xmlns, gufo-xmlns11, gufo-xmlschema-ref, gufo-xop10, gufo-xpath-fulltext, gufo-xpath1.0, gufo-xpath20-mapping, gufo-xpath31, gufo-xpointer, gufo-xproc, gufo-xquery-semantics, gufo-xquery-update, gufo-xquery10-mapping, gufo-xquery31, gufo-xqueryx, gufo-xsd10-mapping, gufo-xsd11-datatypes, gufo-xsd11-structures, gufo-xsl11, gufo-xslt10-20-mapping, gufo-xslt30]
+gufo-markup: [gufo-bcp47-langtags, gufo-c14n11-20, gufo-charmod, gufo-dsssl, gufo-exi, gufo-fo31, gufo-grove, gufo-hytime, gufo-infoset, gufo-mathml, gufo-rfc3629-utf8, gufo-rfc3986-uri, gufo-rfc3987-iri, gufo-rfc5234-abnf, gufo-rfc7303-xmlmedia, gufo-scxml, gufo-serialization31, gufo-sgml, gufo-soap12, gufo-spec-archetype, gufo-svg11-mapping, gufo-svg2, gufo-ttml2, gufo-uax15-norm, gufo-wsdl20, gufo-xdm31, gufo-xinclude11, gufo-xkms2, gufo-xlink11, gufo-xml-entity-names, gufo-xml-stylesheet, gufo-xml1.0, gufo-xml11, gufo-xmlbase, gufo-xmldsig11, gufo-xmlenc11, gufo-xmlid, gufo-xmlns, gufo-xmlns11, gufo-xmlschema-ref, gufo-xop10, gufo-xpath-fulltext, gufo-xpath1.0, gufo-xpath20-mapping, gufo-xpath31, gufo-xpointer, gufo-xproc, gufo-xquery-semantics, gufo-xquery-update, gufo-xquery10-mapping, gufo-xquery31, gufo-xqueryx, gufo-xsd10-mapping, gufo-xsd11-datatypes, gufo-xsd11-structures, gufo-xsl11, gufo-xslt10-20-mapping, gufo-xslt30]
+gufo-charmod: [gufo-xlink11]
+gufo-infoset: [gufo-exi, gufo-fo31, gufo-serialization31, gufo-soap12, gufo-wsdl20, gufo-xdm31, gufo-xmldsig11, gufo-xop10, gufo-xpath31, gufo-xproc, gufo-xquery31, gufo-xqueryx, gufo-xsd11-structures, gufo-xslt30]
+gufo-rfc3986-uri: [gufo-rfc3987-iri, gufo-wsdl20, gufo-xlink11, gufo-xml-stylesheet, gufo-xmlbase, gufo-xmlschema-ref]
+gufo-rfc3987-iri: [gufo-wsdl20, gufo-xlink11, gufo-xml-stylesheet, gufo-xmlschema-ref]
+gufo-sgml: [gufo-dsssl, gufo-grove, gufo-hytime, gufo-xml1.0]
+gufo-grove: [gufo-dsssl]
+gufo-xml1.0: [gufo-scxml, gufo-ttml2, gufo-xml-entity-names, gufo-xmldsig11, gufo-xmlenc11, gufo-xmlns, gufo-xpath1.0]
+gufo-xml11: [gufo-xmlns11]
+gufo-xmlbase: [gufo-xlink11, gufo-xproc]
+gufo-xmlns: [gufo-ttml2]
+gufo-xpath1.0: [gufo-c14n11-20, gufo-xproc]
+gufo-c14n11-20: [gufo-xmldsig11, gufo-xmlenc11]
+gufo-xpointer: [gufo-xmlschema-ref]
+gufo-xsd11-datatypes: [gufo-exi, gufo-fo31, gufo-serialization31, gufo-ttml2, gufo-xdm31, gufo-xmldsig11, gufo-xpath31, gufo-xquery31, gufo-xqueryx, gufo-xsd10-mapping, gufo-xsd11-structures, gufo-xslt30]
+gufo-xdm31: [gufo-fo31, gufo-serialization31, gufo-xpath-fulltext, gufo-xpath31, gufo-xquery31, gufo-xqueryx, gufo-xslt30]
+gufo-xpath31: [gufo-fo31, gufo-xquery31, gufo-xqueryx, gufo-xslt30]
+gufo-xquery31: [gufo-xpath-fulltext, gufo-xqueryx]
+gufo-xsd11-structures: [gufo-exi, gufo-xmldsig11, gufo-xsd10-mapping]
+gufo-xmldsig11: [gufo-xmlenc11]
+gufo-xslt30: [gufo-xslt10-20-mapping]
