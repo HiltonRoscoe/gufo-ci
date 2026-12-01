@@ -1,0 +1,81 @@
+name: gufo-eventb
+
+on:
+  workflow_call:
+    inputs:
+      attach:
+        description: Upload the proved zips to the GitHub release for this tag
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      gufo-token:
+        description: >
+          PAT with read access to this private repository, used to download
+          scripts/eventb-prove.ps1. The release upload uses the same token.
+        required: false
+
+jobs:
+  rodin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Generate the Rodin save and discharge the proofs
+        shell: pwsh
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:GUFO_TOKEN) {
+              throw 'gufo-token is required to download scripts/eventb-prove.ps1'
+          }
+          if (-not $env:WF_REPO -or -not $env:WF_SHA) {
+              throw 'workflow repository context is missing'
+          }
+          $script = Join-Path $env:RUNNER_TEMP 'eventb-prove.ps1'
+          $uri = "https://api.github.com/repos/$($env:WF_REPO)/contents/scripts/eventb-prove.ps1?ref=$($env:WF_SHA)"
+          $headers = @{
+              Authorization = "Bearer $($env:GUFO_TOKEN)"
+              Accept = 'application/vnd.github.raw+json'
+              'X-GitHub-Api-Version' = '2026-03-10'
+          }
+          Invoke-WebRequest -Uri $uri -Headers $headers -OutFile $script
+          $models = Join-Path $env:RUNNER_TEMP 'models'
+          & pwsh -NoProfile -File $script `
+              -OutputDirectory $models `
+              -RodinImage 'ghcr.io/eventb-rossi/rodin-headless@sha256:ddd4428c58ff4a7321ad46602bd8958c1c7f32e84e2d709bf9ec1fab1d41b3a2'
+          if ($LASTEXITCODE -ne 0) {
+              throw "eventb-prove.ps1 failed with $LASTEXITCODE"
+          }
+
+      - name: Attach the proved Rodin save to the release
+        if: inputs.attach
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.gufo-token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:GH_TOKEN) {
+              throw 'gufo-token is required to attach the Rodin save'
+          }
+          gh release upload $env:GITHUB_REF_NAME (Get-ChildItem "$env:RUNNER_TEMP/models/*.zip").FullName --clobber
+          if ($LASTEXITCODE -ne 0) {
+              throw "gh release upload failed with $LASTEXITCODE"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rodin-save
+          path: ${{ runner.temp }}/models/*.zip
+          if-no-files-found: error
