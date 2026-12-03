@@ -66,6 +66,7 @@ jobs:
         run: npm ci && npm run build
 
       - name: Render HTML
+        id: render
         if: steps.prep.outputs.ready == 'true'
         run: |
           set -euo pipefail
@@ -75,9 +76,19 @@ jobs:
             --input-root ontology \
             --format html \
             -o site/index.html
+          if [ -f site/index.html ]; then
+            echo "html=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "html=false" >> "$GITHUB_OUTPUT"
+            echo "Render wrote no site/index.html; nothing to draw."
+            {
+              echo "### Diagram"
+              echo "No \`site/index.html\`. Skipped."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - uses: actions/upload-artifact@v4
-        if: steps.prep.outputs.ready == 'true'
+        if: steps.render.outputs.html == 'true'
         with:
           name: gufo-viz-site
           path: site/index.html
@@ -85,7 +96,7 @@ jobs:
 
       - name: Decide whether Pages can take the diagram
         id: pages
-        if: steps.prep.outputs.ready == 'true'
+        if: steps.render.outputs.html == 'true'
         env:
           TOKEN: ${{ github.token }}
           VIZ_REF: ${{ inputs.viz-ref }}
