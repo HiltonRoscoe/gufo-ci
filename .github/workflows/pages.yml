@@ -11,7 +11,7 @@ on:
         description: gufo-viz commit to build
         required: false
         type: string
-        default: 18d35bc3985e077572dcdf821bb8f851f125d7ea
+        default: e513386381aa7a6e761cb768ddf425cdbeee83b7
     secrets:
       gufo-token:
         description: PAT with read access to HiltonRoscoe/gufo-viz
