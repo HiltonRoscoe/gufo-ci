@@ -8,9 +8,10 @@
     names the RDF/XML file in the zip. When that IRI is shared only by
     smoke-test.ttl and one other file, the name points at the other file.
     Any other duplicate ontology IRI fails. An owl:imports IRI that this
-    zip does not declare is a link: the raw GitHub file when a
-    ci/upstream.lock pin declares it, otherwise the import IRI itself.
-    Imported ontologies are not copied. No POM dependency is added.
+    zip does not declare stays a link. A pin of a hiltonroscoe.com
+    ontology uses that pin's version IRI. Any other import keeps the
+    import IRI. The zip does not copy imported ontologies, and it does
+    not point at raw.githubusercontent.com. No POM dependency is added.
 #>
 [CmdletBinding()]
 param()
@@ -18,6 +19,8 @@ param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+
+. (Join-Path $PSScriptRoot 'document-path.ps1')
 
 $JenaVersion = '4.10.0'
 $JenaSha512 = 'c1097988fda802d157d031ba79007fd949a8ca2556bb383134021f48b44ade511ba6e2690ac4b1548c57df0476267f18ffce94101a87e094c0a161a78766d341'
@@ -323,6 +326,14 @@ function Get-PinIndex {
         if (-not (Test-Path -LiteralPath $ontology -PathType Container)) {
             continue
         }
+        $committed = "$((& git -C $checkout log -1 --format=%cI))".Trim()
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($committed)) {
+            throw "could not read the committer date for $($pin.Name)"
+        }
+        # A CalVer pin is that release's version date. A SHA pin uses the
+        # commit's UTC committer date, which is the date a release of that
+        # commit would publish.
+        $versionDate = Get-PinVersionDate -Ref $pin.Ref -CommitterIso $committed
         $declared = New-IriMap
         $files = @(Get-ChildItem -LiteralPath $ontology -Recurse -File -Filter '*.ttl')
         foreach ($file in $files) {
@@ -344,24 +355,14 @@ function Get-PinIndex {
                 throw "import IRI $iri is declared by $previous and $($pin.Name)"
             }
             $index[$iri] = [pscustomobject]@{
-                Repo = $pin.Name
-                Sha  = $sha
-                Path = "ontology/$winner"
+                Repo        = $pin.Name
+                Sha         = $sha
+                Path        = "ontology/$winner"
+                VersionDate = $versionDate
             }
         }
     }
     return ,$index
-}
-
-function Format-RawGitHubUrl {
-    param(
-        [string] $Repo,
-        [string] $Sha,
-        [string] $RelativePath
-    )
-
-    $encoded = @($RelativePath -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
-    return "https://raw.githubusercontent.com/HiltonRoscoe/$Repo/$Sha/$encoded"
 }
 
 function Write-Catalog {
@@ -471,7 +472,7 @@ try {
         $href = $iri
         if ($pinIndex.ContainsKey($iri)) {
             $hit = $pinIndex[$iri]
-            $href = Format-RawGitHubUrl -Repo $hit.Repo -Sha $hit.Sha -RelativePath $hit.Path
+            $href = Get-PinnedImportUri -OntologyIri $iri -VersionDate $hit.VersionDate
         }
         $entries.Add([pscustomobject]@{ Name = $iri; Uri = $href })
     }
@@ -483,6 +484,8 @@ try {
         $rdfDest = Join-PosixPath -Root (Join-Path $tree 'rdfxml') -RelativePosix (Get-RdfRelative $source.Relative)
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $turtleDest) | Out-Null
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $rdfDest) | Out-Null
+        # $sources are this repository's ontology files. Pin checkouts
+        # stay under $pinWork and are not copied into the zip.
         [System.IO.File]::Copy($source.FullName, $turtleDest, $true)
         $rdf = Invoke-Riot -Riot $riot -Format 'RDF/XML' -InputPath $source.FullName
         if ([string]::IsNullOrWhiteSpace($rdf)) {
