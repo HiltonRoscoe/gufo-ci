@@ -3,15 +3,23 @@
     Build ontology.zip from ontology/**/*.ttl.
 
     Turtle sources are copied under turtle/ with paths under ontology/
-    preserved. RDF/XML is written under rdfxml/ by Apache Jena riot 4.10.0.
-    catalog.xml is an OASIS XML catalog of uri entries. An ontology IRI
-    names the RDF/XML file in the zip. When that IRI is shared only by
-    smoke-test.ttl and one other file, the name points at the other file.
-    Any other duplicate ontology IRI fails. An owl:imports IRI that this
-    zip does not declare stays a link. A pin of a hiltonroscoe.com
-    ontology uses that pin's version IRI. Any other import keeps the
-    import IRI. The zip does not copy imported ontologies, and it does
-    not point at raw.githubusercontent.com. No POM dependency is added.
+    preserved. smoke-test.ttl is a build check and is left out of the zip.
+    Each ontology in the zip keeps its ontology IRI and term IRIs, and
+    gains owl:versionIRI and owl:versionInfo for the UTC date of the
+    release tag (YYYY-MM-DD), dcterms:license
+    https://creativecommons.org/licenses/by/4.0/, and owl:priorVersion
+    when an earlier vYYYY.MM.DD.N tag names a different date. The version
+    IRI is the fragment-less ontology IRI plus /YYYY-MM-DD. RDF/XML is
+    written under rdfxml/ by Apache Jena riot 4.10.0 from that stamped
+    Turtle. catalog.xml at the zip root stays an OASIS catalog of uri
+    entries. catalog-v001.xml beside each RDF/XML file rewriteURI-maps
+    the hash namespace onto the local file. An ontology IRI names the
+    RDF/XML file in the zip. A duplicate ontology IRI fails. An
+    owl:imports IRI that this zip does not declare stays a link. A pin of
+    a hiltonroscoe.com ontology uses that pin's version IRI. Any other
+    import keeps the import IRI. The zip does not copy imported
+    ontologies, and it does not point at raw.githubusercontent.com. No
+    POM dependency is added.
 #>
 [CmdletBinding()]
 param()
@@ -27,7 +35,13 @@ $JenaSha512 = 'c1097988fda802d157d031ba79007fd949a8ca2556bb383134021f48b44ade511
 $RdfType = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
 $OwlOntology = 'http://www.w3.org/2002/07/owl#Ontology'
 $OwlImports = 'http://www.w3.org/2002/07/owl#imports'
+$OwlVersionIri = 'http://www.w3.org/2002/07/owl#versionIRI'
+$OwlVersionInfo = 'http://www.w3.org/2002/07/owl#versionInfo'
+$OwlPriorVersion = 'http://www.w3.org/2002/07/owl#priorVersion'
+$DctermsLicense = 'http://purl.org/dc/terms/license'
+$CcBy40 = 'https://creativecommons.org/licenses/by/4.0/'
 $TriplePattern = '^<((?:[^>\\]|\\.)*)>\s+<((?:[^>\\]|\\.)*)>\s+<((?:[^>\\]|\\.)*)>\s+\.\s*$'
+$CalverPattern = '^v([0-9]{4})\.([0-9]{2})\.([0-9]{2})\.([1-9][0-9]*)$'
 
 function ConvertFrom-NTriplesIri {
     param([string] $Text)
@@ -412,6 +426,368 @@ function Write-OntologyZip {
     }
 }
 
+function Format-TurtleIri {
+    param([string] $Iri)
+
+    # Turtle IRIREF escapes are the same two N-Triples uses.
+    $escaped = $Iri.Replace('\', '\\').Replace('>', '\>')
+    return "<$escaped>"
+}
+
+function Get-DocumentIri {
+    param([string] $OntologyIri)
+
+    # The fragment-less document URL. A hash IRI keeps every character
+    # before '#', so the version path is not part of the namespace.
+    $hash = $OntologyIri.IndexOf('#')
+    if ($hash -ge 0) {
+        return $OntologyIri.Substring(0, $hash)
+    }
+    return $OntologyIri
+}
+
+function Get-StampedVersionIri {
+    param(
+        [string] $OntologyIri,
+        [string] $Date
+    )
+
+    # document-path.ps1 owns Get-VersionIri for hiltonroscoe.com. Calling
+    # it keeps the zip's version IRI identical to the Pages path. Other
+    # ontology IRIs still get the fragment-less IRI plus /YYYY-MM-DD.
+    $published = Get-VersionIri -OntologyIri $OntologyIri -VersionDate $Date
+    if ($published) { return $published }
+    return "$(Get-DocumentIri $OntologyIri)/$Date"
+}
+
+function Get-ReleaseTurtle {
+    param(
+        [string] $OntologyIri,
+        [string] $VersionDate,
+        [string] $PriorDate
+    )
+
+    $subject = Format-TurtleIri $OntologyIri
+    $versionIri = Get-StampedVersionIri -OntologyIri $OntologyIri -Date $VersionDate
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("$subject $(Format-TurtleIri $OwlVersionIri) $(Format-TurtleIri $versionIri) .")
+    $lines.Add("$subject $(Format-TurtleIri $OwlVersionInfo) `"$VersionDate`" .")
+    $lines.Add("$subject $(Format-TurtleIri $DctermsLicense) $(Format-TurtleIri $CcBy40) .")
+    if (-not [string]::IsNullOrEmpty($PriorDate)) {
+        $priorIri = Get-StampedVersionIri -OntologyIri $OntologyIri -Date $PriorDate
+        $lines.Add("$subject $(Format-TurtleIri $OwlPriorVersion) $(Format-TurtleIri $priorIri) .")
+    }
+    return (($lines -join "`n") + "`n")
+}
+
+function Invoke-Git {
+    param(
+        [string] $Root,
+        [string[]] $ArgumentList,
+        [switch] $AllowMissing
+    )
+
+    $errorPath = Join-Path ([System.IO.Path]::GetTempPath()) ("git-err-" + [guid]::NewGuid().ToString('n'))
+    try {
+        $stdout = & git -C $Root @ArgumentList 2>$errorPath
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+            $missing = $AllowMissing -and $code -eq 1 -and [string]::IsNullOrWhiteSpace("$stdout")
+            if (-not $missing) {
+                $detail = ''
+                if (Test-Path -LiteralPath $errorPath) {
+                    $detail = ([System.IO.File]::ReadAllText($errorPath)).Trim()
+                }
+                if ([string]::IsNullOrWhiteSpace($detail)) { $detail = "exit $code" }
+                throw "git $($ArgumentList -join ' ') failed: $detail"
+            }
+            Write-Output -NoEnumerate @()
+            return
+        }
+        # One line comes back as a string, and indexing it returns a
+        # character. Several lines come back as an array, and "$array"
+        # joins them. Collect with ToString and newline splits only.
+        $lines = [System.Collections.Generic.List[string]]::new()
+        $pending = [System.Collections.Generic.Queue[object]]::new()
+        if ($null -ne $stdout) { $pending.Enqueue($stdout) }
+        while ($pending.Count -gt 0) {
+            $item = $pending.Dequeue()
+            if ($null -eq $item) { continue }
+            if ($item -is [string]) {
+                foreach ($part in ($item -split '\r?\n')) {
+                    $text = $part.Trim()
+                    if ($text -ne '') { $lines.Add($text) }
+                }
+                continue
+            }
+            foreach ($part in $item) { $pending.Enqueue($part) }
+        }
+        Write-Output -NoEnumerate $lines.ToArray()
+    } finally {
+        if (Test-Path -LiteralPath $errorPath) {
+            Remove-Item -LiteralPath $errorPath -Force
+        }
+    }
+}
+
+function Split-GitRefLine {
+    param([string] $Line)
+
+    $line = $Line.Trim()
+    if ($line -eq '') { return $null }
+    $tab = $line.IndexOf("`t")
+    if ($tab -gt 0) {
+        return [pscustomobject]@{
+            Sha = $line.Substring(0, $tab).Trim()
+            Ref = $line.Substring($tab + 1).Trim()
+        }
+    }
+    $space = $line.IndexOf(' ')
+    if ($space -gt 0) {
+        return [pscustomobject]@{
+            Sha = $line.Substring(0, $space).Trim()
+            Ref = $line.Substring($space + 1).Trim()
+        }
+    }
+    return $null
+}
+
+function Get-CalverTags {
+    param([string[]] $Lines)
+
+    # A peeled tag (refs/tags/name^{}) names the commit. Keep that sha
+    # when both the tag object and the peel are listed.
+    $commits = New-IriMap
+    foreach ($raw in $Lines) {
+        $parsed = Split-GitRefLine "$raw"
+        if ($null -eq $parsed) { continue }
+        $ref = $parsed.Ref
+        $peeled = $false
+        if ($ref.EndsWith('^{}', [System.StringComparison]::Ordinal)) {
+            $peeled = $true
+            $ref = $ref.Substring(0, $ref.Length - 3)
+        }
+        $prefix = 'refs/tags/'
+        if (-not $ref.StartsWith($prefix, [System.StringComparison]::Ordinal)) { continue }
+        $name = $ref.Substring($prefix.Length)
+        if ($peeled -or -not $commits.ContainsKey($name)) {
+            $commits[$name] = $parsed.Sha
+        }
+    }
+
+    $tags = [System.Collections.Generic.List[object]]::new()
+    foreach ($name in @($commits.Keys)) {
+        if ($name -notmatch $CalverPattern) { continue }
+        $month = [int]$Matches[2]
+        $day = [int]$Matches[3]
+        if ($month -lt 1 -or $month -gt 12 -or $day -lt 1 -or $day -gt 31) { continue }
+        $tags.Add([pscustomobject]@{
+                Name   = $name
+                Commit = [string]$commits[$name]
+                Date   = ('{0:0000}-{1:00}-{2:00}' -f [int]$Matches[1], $month, $day)
+                N      = [long]$Matches[4]
+            })
+    }
+    Write-Output -NoEnumerate $tags.ToArray()
+}
+
+function Get-ReleaseVersion {
+    param([string] $Root)
+
+    # The tag is created after this script runs. Its date is the UTC
+    # committer date of HEAD, the same instant release.yml formats.
+    # A tag already on HEAD is reused, and then that tag's date wins.
+    $env:GIT_TERMINAL_PROMPT = '0'
+    try {
+        $inside = Invoke-Git -Root $Root -ArgumentList @('rev-parse', '--is-inside-work-tree')
+    } catch {
+        if ("$_" -notmatch 'not a git repository') { throw }
+        throw 'a git checkout is required to read the release tag date'
+    }
+    if ($inside.Count -ne 1 -or $inside[0] -cne 'true') {
+        throw 'a git checkout is required to read the release tag date'
+    }
+
+    $head = (Invoke-Git -Root $Root -ArgumentList @('rev-parse', 'HEAD'))[0]
+    $stamp = (Invoke-Git -Root $Root -ArgumentList @('show', '-s', '--format=%ct', 'HEAD'))[0]
+    if ($stamp -notmatch '^[0-9]+$') {
+        throw "could not read the committer date of $head"
+    }
+    $committerDate = [DateTimeOffset]::FromUnixTimeSeconds([int64]$stamp).UtcDateTime.ToString('yyyy-MM-dd')
+
+    $remote = $null
+    foreach ($name in $(Invoke-Git -Root $Root -ArgumentList @('remote'))) {
+        $candidate = $name.Trim()
+        if ($candidate -eq '') { continue }
+        if ($candidate -eq 'origin') { $remote = 'origin'; break }
+        if ($null -eq $remote) { $remote = $candidate }
+    }
+    if ($null -ne $remote) {
+        $lines = Invoke-Git -Root $Root -ArgumentList @('ls-remote', '--tags', $remote)
+    } else {
+        $lines = Invoke-Git -Root $Root -ArgumentList @('show-ref', '--tags') -AllowMissing
+    }
+    $tags = Get-CalverTags -Lines $lines
+
+    $versionDate = $committerDate
+    $onHead = @($tags | Where-Object { $_.Commit -eq $head })
+    if ($onHead.Count -gt 0) {
+        $sameDay = @($onHead | Where-Object { $_.Date -eq $committerDate })
+        if ($sameDay.Count -eq 0) {
+            $versionDate = @($onHead | Sort-Object Name)[0].Date
+        }
+    }
+
+    # Same-day .N shares this version IRI, so it is not a prior version.
+    $priorDate = $null
+    $earlier = @($tags | Where-Object { $_.Commit -ne $head -and $_.Date -lt $versionDate })
+    if ($earlier.Count -gt 0) {
+        $priorDate = @($earlier | Sort-Object Date, N)[-1].Date
+    }
+    return [pscustomobject]@{
+        VersionDate = $versionDate
+        PriorDate   = $priorDate
+    }
+}
+
+function Add-StampedTurtle {
+    param(
+        [string] $SourcePath,
+        [string] $DestinationPath,
+        [string[]] $OntologyIris,
+        [string] $VersionDate,
+        [string] $PriorDate
+    )
+
+    [System.IO.File]::Copy($SourcePath, $DestinationPath, $true)
+    $iris = @($OntologyIris | Where-Object { -not [string]::IsNullOrEmpty($_) } | Sort-Object)
+    if ($iris.Count -eq 0) { return }
+
+    $blocks = foreach ($iri in $iris) {
+        Get-ReleaseTurtle -OntologyIri $iri -VersionDate $VersionDate -PriorDate $PriorDate
+    }
+    $stamp = -join @($blocks)
+    $existing = [System.IO.File]::ReadAllBytes($DestinationPath)
+    $prefix = ''
+    if ($existing.Length -eq 0 -or ($existing[$existing.Length - 1] -ne 10 -and $existing[$existing.Length - 1] -ne 13)) {
+        $prefix = "`n"
+    }
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $addition = $utf8.GetBytes($prefix + $stamp)
+    $combined = [byte[]]::new($existing.Length + $addition.Length)
+    [System.Buffer]::BlockCopy($existing, 0, $combined, 0, $existing.Length)
+    [System.Buffer]::BlockCopy($addition, 0, $combined, $existing.Length, $addition.Length)
+    [System.IO.File]::WriteAllBytes($DestinationPath, $combined)
+}
+
+function Get-RelativeReference {
+    param(
+        [string] $FromDirectory,
+        [string] $ToFile
+    )
+
+    $from = @($FromDirectory -split '/' | Where-Object { $_ -ne '' -and $_ -cne '.' })
+    $to = @($ToFile -split '/' | Where-Object { $_ -ne '' -and $_ -cne '.' })
+    $shared = 0
+    while ($shared -lt $from.Count -and $shared -lt ($to.Count - 1) -and $from[$shared] -ceq $to[$shared]) {
+        $shared++
+    }
+    $parts = [System.Collections.Generic.List[string]]::new()
+    for ($i = $shared; $i -lt $from.Count; $i++) { $parts.Add('..') }
+    for ($i = $shared; $i -lt $to.Count; $i++) { $parts.Add([string]$to[$i]) }
+    if ($parts.Count -eq 0) {
+        throw "empty catalog path from '$FromDirectory' to '$ToFile'"
+    }
+    return ($parts -join '/')
+}
+
+function Add-CatalogRewrite {
+    param(
+        $Map,
+        [string] $Start,
+        [string] $Prefix
+    )
+
+    if ($Map.ContainsKey($Start)) {
+        $previous = [string]$Map[$Start]
+        if ($previous -cne $Prefix) {
+            throw "catalog rewrite $Start maps to $previous and $Prefix"
+        }
+        return
+    }
+    $Map[$Start] = $Prefix
+}
+
+function Get-SortedRewrites {
+    param($Map)
+
+    $rows = foreach ($key in @($Map.Keys)) {
+        [pscustomobject]@{ Start = [string]$key; Prefix = [string]$Map[$key] }
+    }
+    # Protégé keeps the first matching rewriteURI. Longer prefixes go
+    # first so the dated version IRI is not swallowed by the namespace.
+    return @($rows | Sort-Object @{ Expression = { $_.Start.Length }; Descending = $true }, @{ Expression = { $_.Start }; Descending = $false })
+}
+
+function Write-RewriteCatalog {
+    param(
+        [string] $Path,
+        $Rewrites
+    )
+
+    $builder = [System.Text.StringBuilder]::new()
+    [void]$builder.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
+    [void]$builder.AppendLine('<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">')
+    foreach ($rewrite in $Rewrites) {
+        $start = ConvertTo-XmlAttribute $rewrite.Start
+        $prefix = ConvertTo-XmlAttribute $rewrite.Prefix
+        [void]$builder.AppendLine("  <rewriteURI uriStartString=`"$start`" rewritePrefix=`"$prefix`"/>")
+    }
+    [void]$builder.AppendLine('</catalog>')
+    $parent = Split-Path -Parent $Path
+    if (-not [string]::IsNullOrEmpty($parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($Path, $builder.ToString(), $utf8)
+}
+
+function Write-ProtegeCatalogs {
+    param(
+        [string] $RdfRoot,
+        [string[]] $RdfRelativePaths,
+        $Published,
+        [string] $VersionDate,
+        [string] $PriorDate
+    )
+
+    if (@($Published).Count -eq 0) { return }
+    $dirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($rdfRel in $RdfRelativePaths) {
+        $slash = $rdfRel.LastIndexOf('/')
+        $dir = ''
+        if ($slash -ge 0) { $dir = $rdfRel.Substring(0, $slash) }
+        [void]$dirs.Add($dir)
+    }
+    foreach ($dir in @($dirs | Sort-Object)) {
+        $map = New-IriMap
+        foreach ($ont in $Published) {
+            $base = Get-DocumentIri $ont.Iri
+            $prefix = Get-RelativeReference -FromDirectory $dir -ToFile $ont.Rdf
+            Add-CatalogRewrite -Map $map -Start "$base/$VersionDate" -Prefix $prefix
+            if (-not [string]::IsNullOrEmpty($PriorDate)) {
+                $priorIri = "$base/$PriorDate"
+                Add-CatalogRewrite -Map $map -Start $priorIri -Prefix $priorIri
+            }
+            Add-CatalogRewrite -Map $map -Start $base -Prefix $prefix
+        }
+        $relative = 'catalog-v001.xml'
+        if ($dir -ne '') { $relative = "$dir/catalog-v001.xml" }
+        $path = Join-PosixPath -Root $RdfRoot -RelativePosix $relative
+        Write-RewriteCatalog -Path $path -Rewrites (Get-SortedRewrites $map)
+    }
+}
+
 $root = (Get-Location).Path
 $ontologyRoot = Join-Path $root 'ontology'
 if (-not (Test-Path -LiteralPath $ontologyRoot -PathType Container)) {
@@ -421,7 +797,14 @@ $turtleFiles = @(Get-ChildItem -LiteralPath $ontologyRoot -Recurse -File -Filter
 if ($turtleFiles.Count -eq 0) {
     throw 'no ontology/**/*.ttl'
 }
+# smoke-test.ttl shares an ontology IRI with the file under test. It is
+# not a published ontology, so it never enters turtle/ or rdfxml/.
+$turtleFiles = @($turtleFiles | Where-Object { $_.Name -cne 'smoke-test.ttl' })
+if ($turtleFiles.Count -eq 0) {
+    throw 'no ontology/**/*.ttl to publish'
+}
 
+$release = Get-ReleaseVersion -Root $root
 $riot = Get-Riot
 $sources = @(foreach ($file in $turtleFiles) {
         $relative = Get-OntologyRelative -Root $ontologyRoot -FullName $file.FullName
@@ -430,9 +813,11 @@ $sources = @(foreach ($file in $turtleFiles) {
 $sources = @($sources | Sort-Object Relative)
 
 $declared = New-IriMap
+$byFile = New-IriMap
 $imports = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($source in $sources) {
     $facts = Read-TurtleFacts -Riot $riot -InputPath $source.FullName -Label "ontology/$($source.Relative)"
+    $byFile[$source.Relative] = @($facts.Ontologies)
     foreach ($iri in $facts.Ontologies) {
         if (-not $declared.ContainsKey($iri)) {
             $declared[$iri] = [System.Collections.Generic.List[string]]::new()
@@ -461,12 +846,15 @@ try {
     }
 
     $entries = [System.Collections.Generic.List[object]]::new()
+    $published = [System.Collections.Generic.List[object]]::new()
     foreach ($iri in @($declared.Keys | Sort-Object)) {
         $winner = Resolve-OntologySource -Iri $iri -RelativePaths @($declared[$iri]) -Where 'ontology'
+        $rdfRelative = Get-RdfRelative $winner
         $entries.Add([pscustomobject]@{
                 Name = $iri
-                Uri  = "rdfxml/$(Get-RdfRelative $winner)"
+                Uri  = "rdfxml/$rdfRelative"
             })
+        $published.Add([pscustomobject]@{ Iri = $iri; Rdf = $rdfRelative })
     }
     foreach ($iri in $external) {
         $href = $iri
@@ -479,21 +867,29 @@ try {
 
     New-Item -ItemType Directory -Force -Path (Join-Path $tree 'turtle') | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $tree 'rdfxml') | Out-Null
+    $rdfPaths = [System.Collections.Generic.List[string]]::new()
     foreach ($source in $sources) {
+        $rdfRelative = Get-RdfRelative $source.Relative
         $turtleDest = Join-PosixPath -Root (Join-Path $tree 'turtle') -RelativePosix $source.Relative
-        $rdfDest = Join-PosixPath -Root (Join-Path $tree 'rdfxml') -RelativePosix (Get-RdfRelative $source.Relative)
+        $rdfDest = Join-PosixPath -Root (Join-Path $tree 'rdfxml') -RelativePosix $rdfRelative
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $turtleDest) | Out-Null
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $rdfDest) | Out-Null
         # $sources are this repository's ontology files. Pin checkouts
         # stay under $pinWork and are not copied into the zip.
-        [System.IO.File]::Copy($source.FullName, $turtleDest, $true)
-        $rdf = Invoke-Riot -Riot $riot -Format 'RDF/XML' -InputPath $source.FullName
+        $ontologies = @()
+        if ($byFile.ContainsKey($source.Relative)) {
+            $ontologies = @($byFile[$source.Relative])
+        }
+        Add-StampedTurtle -SourcePath $source.FullName -DestinationPath $turtleDest -OntologyIris $ontologies -VersionDate $release.VersionDate -PriorDate $release.PriorDate
+        $rdf = Invoke-Riot -Riot $riot -Format 'RDF/XML' -InputPath $turtleDest
         if ([string]::IsNullOrWhiteSpace($rdf)) {
             throw "riot produced no RDF/XML for ontology/$($source.Relative)"
         }
         $utf8 = [System.Text.UTF8Encoding]::new($false)
         [System.IO.File]::WriteAllText($rdfDest, $rdf, $utf8)
+        $rdfPaths.Add($rdfRelative)
     }
+    Write-ProtegeCatalogs -RdfRoot (Join-Path $tree 'rdfxml') -RdfRelativePaths @($rdfPaths) -Published $published -VersionDate $release.VersionDate -PriorDate $release.PriorDate
     Write-Catalog -Path (Join-Path $tree 'catalog.xml') -Entries $entries
     Write-OntologyZip -ZipPath $partial -Stage $tree
     [System.IO.File]::Move($partial, (Join-Path $root 'ontology.zip'), $true)
