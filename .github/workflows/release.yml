@@ -301,11 +301,36 @@ jobs:
           require_calver "$TAG"
           echo "Release ${TAG} for ${GITHUB_SHA} (${DAY} UTC)"
 
+          # sha256sum of the zip that is about to be uploaded. The Jena
+          # tarball check in publish-ontology.ps1 is not this digest.
+          sha256sum -t ontology.zip > ontology.zip.sha256
+          sha256sum -c ontology.zip.sha256
+
+          # ontology.zip stays the bytes from the first upload. A later
+          # run of this tag fails instead of replacing them. No --clobber.
+          publish_assets() {
+            local names asset
+            names=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            while IFS= read -r asset; do
+              case "$asset" in
+                ontology.zip)
+                  echo "::error::${TAG} already has ontology.zip; refusing to replace it"
+                  exit 1
+                  ;;
+                ontology.zip.sha256)
+                  echo "::error::${TAG} already has ontology.zip.sha256; refusing to replace it"
+                  exit 1
+                  ;;
+              esac
+            done <<< "$names"
+            gh release upload "$TAG" ontology.zip ontology.zip.sha256
+          }
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" ontology.zip --clobber
-          elif ! gh release create "$TAG" ontology.zip --title "$TAG" --generate-notes --verify-tag; then
+            publish_assets
+          elif ! gh release create "$TAG" ontology.zip ontology.zip.sha256 --title "$TAG" --generate-notes --verify-tag; then
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" ontology.zip --clobber
+              publish_assets
             else
               echo "::error::could not create the release for ${TAG}"
               exit 1
