@@ -6,6 +6,12 @@ on:
       gufo-token:
         description: PAT with contents write access to the HiltonRoscoe gufo-* repositories
         required: true
+    outputs:
+      release-tag:
+        description: >
+          Lightweight tag vYYYY.MM.DD.N published for this merge.
+          Empty when the tree has no ontology/**/*.ttl.
+        value: ${{ jobs.release.outputs.release-tag }}
 
 # One release at a time for the caller repository. The running tag push
 # is not cancelled, and later merges stay queued so each can take the next N.
@@ -24,6 +30,10 @@ jobs:
   release:
     needs: gate
     runs-on: ubuntu-latest
+    outputs:
+      # Callers pass this into eventb.yml release-tag. It is the tag this
+      # job just created, not github.ref_name (that is main on a merge).
+      release-tag: ${{ steps.publish.outputs.release-tag }}
     # Riot conversion and a fetch of each lock pin, on a fresh runner.
     timeout-minutes: 30
     permissions:
@@ -82,6 +92,7 @@ jobs:
           }
 
       - name: Tag the merge and publish the release
+        id: publish
         if: ${{ success() && steps.ontology.outputs.present == 'true' }}
         shell: bash
         env:
@@ -300,3 +311,6 @@ jobs:
               exit 1
             fi
           fi
+
+          # Callers pass this tag into eventb.yml as release-tag.
+          printf 'release-tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"

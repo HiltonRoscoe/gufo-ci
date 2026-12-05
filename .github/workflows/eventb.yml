@@ -4,10 +4,17 @@ on:
   workflow_call:
     inputs:
       attach:
-        description: Upload the proved zips to the GitHub release for this tag
+        description: Upload the proved zips to the GitHub release named by release-tag
         required: false
         type: boolean
         default: false
+      release-tag:
+        description: >
+          CalVer tag vYYYY.MM.DD.N created by release.yml for this merge.
+          Required when attach is true. gh release upload uses this tag.
+        required: false
+        type: string
+        default: ''
     secrets:
       gufo-token:
         description: >
@@ -22,6 +29,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Require the CalVer release tag
+        if: inputs.attach
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${RELEASE_TAG}" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]*$ ]]; then
+            echo "::error::attach requires release-tag vYYYY.MM.DD.N, got '${RELEASE_TAG}'"
+            exit 1
+          fi
+
       - uses: actions/checkout@v5
 
       - uses: actions/setup-java@v4
@@ -64,12 +83,17 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.gufo-token }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $env:GH_TOKEN) {
               throw 'gufo-token is required to attach the Rodin save'
           }
-          gh release upload $env:GITHUB_REF_NAME (Get-ChildItem "$env:RUNNER_TEMP/models/*.zip").FullName --clobber
+          $tag = $env:RELEASE_TAG
+          if ($tag -notmatch '^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]*$') {
+              throw "refusing to upload the Rodin save to '$tag'"
+          }
+          gh release upload $tag (Get-ChildItem "$env:RUNNER_TEMP/models/*.zip").FullName --clobber
           if ($LASTEXITCODE -ne 0) {
               throw "gh release upload failed with $LASTEXITCODE"
           }
