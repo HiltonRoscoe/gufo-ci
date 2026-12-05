@@ -4,7 +4,9 @@ on:
   workflow_call:
     secrets:
       gufo-token:
-        description: PAT with contents write access to the HiltonRoscoe gufo-* repositories
+        description: >
+          PAT with contents write on the HiltonRoscoe gufo-* repositories
+          and on HiltonRoscoe/CommonDataFormats
         required: true
     outputs:
       release-tag:
@@ -70,20 +72,22 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $env:GUFO_TOKEN) {
-              throw 'gufo-token is required to download scripts/publish-ontology.ps1'
+              throw 'gufo-token is required to download the publish scripts'
           }
           if (-not $env:WF_REPO -or -not $env:WF_SHA) {
               throw 'workflow repository context is missing'
           }
-          $script = Join-Path $env:RUNNER_TEMP 'publish-ontology.ps1'
-          $uri = "https://api.github.com/repos/$($env:WF_REPO)/contents/scripts/publish-ontology.ps1?ref=$($env:WF_SHA)"
           $headers = @{
               Authorization = "Bearer $($env:GUFO_TOKEN)"
               Accept = 'application/vnd.github.raw+json'
               'X-GitHub-Api-Version' = '2026-03-10'
           }
-          Invoke-WebRequest -Uri $uri -Headers $headers -OutFile $script
-          & pwsh -NoProfile -File $script
+          foreach ($name in @('document-path.ps1', 'publish-ontology.ps1', 'publish-documents.ps1')) {
+              $dest = Join-Path $env:RUNNER_TEMP $name
+              $uri = "https://api.github.com/repos/$($env:WF_REPO)/contents/scripts/${name}?ref=$($env:WF_SHA)"
+              Invoke-WebRequest -Uri $uri -Headers $headers -OutFile $dest
+          }
+          & pwsh -NoProfile -File (Join-Path $env:RUNNER_TEMP 'publish-ontology.ps1')
           if ($LASTEXITCODE -ne 0) {
               throw "publish-ontology.ps1 failed with $LASTEXITCODE"
           }
@@ -120,6 +124,37 @@ jobs:
             local auth
             auth="Authorization: Basic $(printf 'x-access-token:%s' "$GUFO_TOKEN" | base64 -w0)"
             git -c "http.https://github.com/.extraheader=${auth}" "$@"
+          }
+
+          # Copy this release onto hiltonroscoe.com. A rejected push reclones
+          # and retries, so two repositories publishing at once do not need
+          # a rebase of a shallow clone. v1 is not moved.
+          publish_documents() {
+            local stage="$1" tag="$2"
+            local attempt site
+            for attempt in 1 2 3 4 5; do
+              site="${RUNNER_TEMP}/CommonDataFormats"
+              rm -rf "$site"
+              git_auth clone --depth 1 --branch master \
+                "https://github.com/HiltonRoscoe/CommonDataFormats.git" "$site"
+              cp -a "$stage"/. "$site"/
+              git -C "$site" config user.name "gufo-release"
+              git -C "$site" config user.email "gufo-release@users.noreply.github.com"
+              git -C "$site" add -A
+              if git -C "$site" diff --cached --quiet; then
+                echo "CommonDataFormats already has these ontology documents"
+                return 0
+              fi
+              git -C "$site" commit -m "Publish ${GITHUB_REPOSITORY} ${tag}"
+              if git_auth -C "$site" push origin HEAD:master; then
+                echo "Published ${GITHUB_REPOSITORY} ${tag} to CommonDataFormats"
+                return 0
+              fi
+              echo "Push to CommonDataFormats failed on attempt ${attempt}"
+              sleep $((attempt * 2))
+            done
+            echo "::error::could not push ontology documents to CommonDataFormats"
+            exit 1
           }
 
           load_tags_from_stream() {
@@ -300,6 +335,23 @@ jobs:
           TAG=$(publish_tag "$GITHUB_SHA" "$DAY")
           require_calver "$TAG"
           echo "Release ${TAG} for ${GITHUB_SHA} (${DAY} UTC)"
+
+          # Documents go out before the GitHub Release. A failed push can be
+          # retried on the next run, which reuses this tag and has not yet
+          # uploaded ontology.zip. Pages serves the RDF/XML at the file path;
+          # it does not negotiate Accept.
+          docs="${RUNNER_TEMP}/ontology-documents"
+          rm -rf "$docs"
+          pwsh -NoProfile -File "${RUNNER_TEMP}/publish-documents.ps1" \
+            -ZipPath ontology.zip \
+            -Tag "$TAG" \
+            -Repository "$GITHUB_REPOSITORY" \
+            -Destination "$docs"
+          if [ -n "$(find "$docs" -type f -print -quit)" ]; then
+            publish_documents "$docs" "$TAG"
+          else
+            echo "No hiltonroscoe.com ontology document in this zip"
+          fi
 
           # sha256sum of the zip that is about to be uploaded. The Jena
           # tarball check in publish-ontology.ps1 is not this digest.
