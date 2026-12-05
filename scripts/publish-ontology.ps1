@@ -40,17 +40,18 @@ function ConvertFrom-NTriplesIri {
             throw 'truncated IRI escape'
         }
         $escape = $Text[$i + 1]
-        if ($escape -eq 'u') {
+        # -ceq: -eq is case-insensitive, so \U was decoded as a four-digit \u.
+        if ($escape -ceq 'u') {
             if ($i + 6 -gt $Text.Length) { throw 'truncated IRI escape' }
             $hex = $Text.Substring($i + 2, 4)
             [void]$builder.Append([char][Convert]::ToInt32($hex, 16))
             $i += 6
-        } elseif ($escape -eq 'U') {
+        } elseif ($escape -ceq 'U') {
             if ($i + 10 -gt $Text.Length) { throw 'truncated IRI escape' }
             $hex = $Text.Substring($i + 2, 8)
             [void]$builder.Append([char]::ConvertFromUtf32([Convert]::ToInt32($hex, 16)))
             $i += 10
-        } elseif ($escape -eq '\') {
+        } elseif ($escape -ceq '\') {
             [void]$builder.Append('\')
             $i += 2
         } else {
@@ -64,6 +65,12 @@ function ConvertFrom-NTriplesIri {
 function ConvertTo-XmlAttribute {
     param([string] $Value)
     return ($Value -replace '&', '&amp;' -replace '<', '&lt;' -replace '>', '&gt;' -replace '"', '&quot;')
+}
+
+function New-IriMap {
+    # RDF IRIs are case-sensitive. PowerShell's @{} is not.
+    # The comma keeps the hashtable from streaming its entries.
+    return ,[System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)
 }
 
 function Get-OntologyRelative {
@@ -141,6 +148,9 @@ function Invoke-Riot {
     $start = [System.Diagnostics.ProcessStartInfo]::new()
     $start.FileName = 'bash'
     [void]$start.ArgumentList.Add($Riot)
+    # Relative IRIs stay as written. Without this, riot resolves them
+    # against the source file's file: URI and that path enters the zip.
+    [void]$start.ArgumentList.Add('--nobase')
     [void]$start.ArgumentList.Add("--output=$Format")
     [void]$start.ArgumentList.Add($InputPath)
     $start.RedirectStandardOutput = $true
@@ -155,12 +165,31 @@ function Invoke-Riot {
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
     [void]$process.WaitForExit()
+    [void]$stdoutTask.Wait()
+    [void]$stderrTask.Wait()
     $stdout = $stdoutTask.Result
     $stderr = $stderrTask.Result
     if ($process.ExitCode -ne 0) {
-        throw "riot failed for ${InputPath}: $stderr"
+        $detail = ($stderr -replace '\s+', ' ').Trim()
+        if ($detail.Length -gt 500) { $detail = $detail.Substring(0, 500) }
+        # --nobase prints relative IRIs and exits 1 with empty stderr.
+        # A parse error or warning writes stderr, and that still fails.
+        if ($detail -ne '' -or [string]::IsNullOrEmpty($stdout)) {
+            if ($detail -eq '') { $detail = "exit $($process.ExitCode)" }
+            throw "riot failed for ${InputPath}: $detail"
+        }
     }
     return $stdout
+}
+
+function Assert-AbsoluteIri {
+    param(
+        [string] $Iri,
+        [string] $Label
+    )
+
+    if ($Iri -cmatch '^[A-Za-z][A-Za-z0-9+.-]*:') { return }
+    throw "${Label} uses a relative IRI <$Iri>; use an absolute IRI or @base"
 }
 
 function Read-TurtleFacts {
@@ -181,8 +210,10 @@ function Read-TurtleFacts {
             $predicate = ConvertFrom-NTriplesIri $Matches[2]
             $object = ConvertFrom-NTriplesIri $Matches[3]
             if ($predicate -eq $RdfType -and $object -eq $OwlOntology) {
+                Assert-AbsoluteIri -Iri $subject -Label $Label
                 [void]$ontologies.Add($subject)
             } elseif ($predicate -eq $OwlImports) {
+                Assert-AbsoluteIri -Iri $object -Label $Label
                 [void]$imports.Add($object)
             }
             continue
@@ -284,7 +315,7 @@ function Get-PinIndex {
         [string] $Work
     )
 
-    $index = @{}
+    $index = New-IriMap
     foreach ($pin in $Pins) {
         $checkout = Join-Path $Work $pin.Name
         $sha = Import-Pin -Name $pin.Name -Ref $pin.Ref -Destination $checkout
@@ -292,7 +323,7 @@ function Get-PinIndex {
         if (-not (Test-Path -LiteralPath $ontology -PathType Container)) {
             continue
         }
-        $declared = @{}
+        $declared = New-IriMap
         $files = @(Get-ChildItem -LiteralPath $ontology -Recurse -File -Filter '*.ttl')
         foreach ($file in $files) {
             $relative = Get-OntologyRelative -Root $ontology -FullName $file.FullName
@@ -397,7 +428,7 @@ $sources = @(foreach ($file in $turtleFiles) {
     })
 $sources = @($sources | Sort-Object Relative)
 
-$declared = @{}
+$declared = New-IriMap
 $imports = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($source in $sources) {
     $facts = Read-TurtleFacts -Riot $riot -InputPath $source.FullName -Label "ontology/$($source.Relative)"
@@ -423,7 +454,7 @@ $tree = Join-Path $stage 'tree'
 $pinWork = Join-Path $stage 'pins'
 $partial = Join-Path $root 'ontology.zip.partial'
 try {
-    $pinIndex = @{}
+    $pinIndex = New-IriMap
     if ($external.Count -gt 0 -and $pins.Count -gt 0) {
         $pinIndex = Get-PinIndex -Pins $pins -Riot $riot -Work $pinWork
     }
