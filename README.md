@@ -7,7 +7,7 @@ Shared CI/CD for the `gufo-*` ontology family: four reusable workflows that ever
 - **The gate is the repository's own `./mvnw test`.** CI never re-implements it (zero drift between local and CI).
 - **Pins** Each repository's `ci/upstream.lock` names every upstream: `gufo-coverage` and `gufo-harness` are Maven-installed from the pinned ref; every other pinned repo is checked out and bridged into the sibling position. Refs are tags or SHAs.
 - **Cascades.** A green merge to `main` in an upstream repository dispatches `dep-updated` to its direct dependents (deps.yaml). A dependent bumps its pin and opens an auto-merge PR. Red gate: the bump PR stays open with a failing check — the diff is held ready. Transitivity composes through the merges themselves.
-- **Releases only from green gates.** A `v*` tag runs the full gate on exactly the tagged commit; a GitHub Release is created only if the gate is green. Optional `ci/publish.ps1` writes the published tree to `release/published/` (e.g. `PublicationTransform` output); otherwise `ontology/` is attached as-is.
+- **Releases only from green gates.** A merge to `main` runs the full gate on that commit. When the gate is green and the tree has `ontology/**/*.ttl`, the workflow pushes one lightweight tag `vYYYY.MM.DD.N` (the merge commit's UTC committer date, `N` a same-day counter) and publishes `ontology.zip` (Turtle, RDF/XML from Apache Jena riot 4.10.0, and an OASIS XML catalog). A repository with no Turtle ontology succeeds and publishes nothing. A red gate does not tag.
 - **Copyright policy per repository** (`ci/policy.properties`): `iso` — no PDFs may be committed (PDF guard enforced in the gate), quotes stripped at publication; `w3c` — PDFs allowed in `references/`, guard off; `original` — no source text; `none`.
 
 ## Workflows
@@ -17,7 +17,7 @@ Shared CI/CD for the `gufo-*` ontology family: four reusable workflows that ever
 | gate.yml | every repo's `.github/workflows/gate.yml` | fetch pinned upstreams, bridge siblings, install coverage + harness, `./mvnw test`, PDF guard, coverage summary |
 | notify.yml | the gate caller's `notify` job (main pushes only) | dispatch `dep-updated` to direct dependents |
 | cascade.yml | every repo's `.github/workflows/cascade.yml` (repository_dispatch) | bump the pin, open an auto-merge PR |
-| release.yml | every repo's `.github/workflows/release.yml` (v* tags) | gate on the tag, then create the Release |
+| release.yml | every repo's `.github/workflows/release.yml` (push to main) | gate the merge, then tag `vYYYY.MM.DD.N` and publish `ontology.zip` |
 
 Required check name on `main` is `gate / gate` (caller job id + this repo's job name) — keep both ids stable.
 
