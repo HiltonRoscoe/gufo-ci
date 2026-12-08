@@ -116,11 +116,13 @@ jobs:
           fi
           deploy=false
           reason="Pages is not configured (HTTP ${code}). The diagram stays on this run as the gufo-viz-site artifact."
-          if [ "$code" = "200" ] && [ "$public" = "false" ]; then
+          if [ "$code" = "200" ]; then
             deploy=true
-            reason="Private Pages site found. Deploying."
-          elif [ "$code" = "200" ] && [ "$public" = "true" ]; then
-            reason="Pages site is public. The diagram is not deployed."
+            if [ "$public" = "false" ]; then
+              reason="Private Pages site found. Deploying."
+            else
+              reason="Pages site found. Deploying."
+            fi
           fi
           echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
           echo "$reason"
