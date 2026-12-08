@@ -40,6 +40,12 @@ Assert-Equal (Get-PinVersionDate -Ref '424a4182' -CommitterIso '2026-12-05T22:30
 $markup = 'https://hiltonroscoe.com/ns/gufo/markup#'
 Assert-Equal (Get-DocumentUrl $markup) 'https://hiltonroscoe.com/ns/gufo/markup' 'fragment stripped'
 Assert-Equal (Get-VersionIri $markup '2026-12-05') 'https://hiltonroscoe.com/ns/gufo/markup/2026-12-05' 'version IRI'
+$alignment = 'https://hiltonroscoe.com/ns/gufo/xproc#alignment'
+Assert-Equal (Get-VersionIri $alignment '2026-12-08') 'https://hiltonroscoe.com/ns/gufo/xproc/2026-12-08/alignment' 'fragment version IRI'
+Assert-Equal (Get-VersionIri 'https://hiltonroscoe.com/ns/gufo/xproc#' '2026-12-08') 'https://hiltonroscoe.com/ns/gufo/xproc/2026-12-08' 'bare hash version IRI'
+Assert-Equal (Get-PinnedImportUri $alignment '2026-12-08') 'https://hiltonroscoe.com/ns/gufo/xproc/2026-12-08/alignment' 'pinned fragment import'
+Assert-Throws { Get-VersionIri 'https://hiltonroscoe.com/ns/gufo/xproc#a/b' '2026-12-08' } 'fragment slash'
+Assert-Equal (Get-DocumentOwnerIri @($alignment, 'https://hiltonroscoe.com/ns/gufo/xproc#')) 'https://hiltonroscoe.com/ns/gufo/xproc#' 'bare hash owns the document'
 Assert-Equal (Get-PinnedImportUri $markup '2026-12-05') 'https://hiltonroscoe.com/ns/gufo/markup/2026-12-05' 'pinned hilton import'
 Assert-Equal (Get-PinnedImportUri 'http://purl.org/nemo/gufo#' '2026-12-05') 'http://purl.org/nemo/gufo#' 'pinned external import stays the IRI'
 Assert-Null (Get-DocumentUrl 'https://hiltonroscoe.com.evil/ns/gufo/markup#') 'lookalike host'
@@ -143,6 +149,51 @@ try {
     $later = Join-Path $dest 'ns/gufo/example/2026-12-06'
     if (-not (Test-Path -LiteralPath $later -PathType Leaf)) {
         throw 'the later version file is missing'
+    }
+
+    # foundational.ttl (#) and alignment.ttl (#alignment) share a document
+    # URL. The bare document file is foundational. Each version IRI is its
+    # own file. The date path is a directory because alignment lives under it.
+    $pairZip = Join-Path $root 'pair.zip'
+    $foundational = [Text.Encoding]::UTF8.GetBytes('foundational-rdf')
+    $aligned = [Text.Encoding]::UTF8.GetBytes('alignment-rdf')
+    $pairCatalog = @"
+<?xml version="1.0" encoding="UTF-8"?>
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">
+  <uri name="https://hiltonroscoe.com/ns/gufo/xproc#alignment" uri="rdfxml/alignment.rdf"/>
+  <uri name="https://hiltonroscoe.com/ns/gufo/xproc#" uri="rdfxml/foundational.rdf"/>
+</catalog>
+"@
+    $pair = [IO.Compression.ZipFile]::Open($pairZip, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        Add-ZipText $pair 'catalog.xml' $pairCatalog
+        Add-ZipBytes $pair 'rdfxml/foundational.rdf' $foundational
+        Add-ZipBytes $pair 'rdfxml/alignment.rdf' $aligned
+    } finally { $pair.Dispose() }
+
+    $pairDest = Join-Path $root 'pair-site'
+    Write-OntologyDocuments -ZipPath $pairZip -Tag 'v2026.12.08.1' -Repository 'HiltonRoscoe/gufo-xproc' -Destination $pairDest
+    $primary = Join-Path $pairDest 'ns/gufo/xproc.rdf'
+    $primaryVersion = Join-Path $pairDest 'ns/gufo/xproc/2026-12-08.rdf'
+    $datePath = Join-Path $pairDest 'ns/gufo/xproc/2026-12-08'
+    $fragmentVersion = Join-Path $pairDest 'ns/gufo/xproc/2026-12-08/alignment'
+    $fragmentRdf = Join-Path $pairDest 'ns/gufo/xproc/2026-12-08/alignment.rdf'
+    foreach ($path in @($primary, $primaryVersion, $fragmentVersion, $fragmentRdf)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "missing $path"
+        }
+    }
+    if (Test-Path -LiteralPath $datePath -PathType Leaf) {
+        throw 'the primary version IRI path is a file and a directory'
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($primary)) -cne [Convert]::ToBase64String($foundational) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($primaryVersion)) -cne [Convert]::ToBase64String($foundational) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($fragmentVersion)) -cne [Convert]::ToBase64String($aligned)) {
+        throw 'fragment ontologies were copied onto the primary document'
+    }
+    $pairPage = [IO.File]::ReadAllText((Join-Path $pairDest 'ns/gufo/xproc/index.html'))
+    if ($pairPage -notmatch 'ns/gufo/xproc\.rdf' -or $pairPage -notmatch 'ns/gufo/xproc/2026-12-08\.rdf' -or $pairPage -match 'alignment') {
+        throw "primary index.html links are wrong: $pairPage"
     }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force

@@ -5,13 +5,20 @@
     Reads catalog.xml in ontology.zip. Each local rdfxml/ entry whose
     ontology IRI is on https://hiltonroscoe.com/ns/ is copied:
 
-      <document>.rdf              current RDF/XML (application/rdf+xml)
-      <document>/<YYYY-MM-DD>     that version, at the version IRI path
-      <document>/<YYYY-MM-DD>.rdf the same bytes, as application/rdf+xml
-      <document>/index.html       short links to the ontology and the release
+      <document>.rdf                   current RDF/XML of the primary ontology
+      <document>/<YYYY-MM-DD>          primary version, at that version IRI
+      <document>/<YYYY-MM-DD>.rdf      the same bytes, as application/rdf+xml
+      <document>/<YYYY-MM-DD>/<fragment>  a fragment ontology's version IRI
+      <document>/index.html            short links for the primary ontology
 
-    Imported ontologies are catalog links, not rdfxml/ entries, and are
-    not written. Nothing in this script is added to the zip.
+    The primary ontology owns the bare document URL. That is the bare #
+    ontology, foundational.rdf when the fragment files are published
+    beside it. A fragment version is one path segment under the date.
+    When that segment needs the date path as a directory, the primary
+    version bytes stay at <date>.rdf and the extensionless date path is
+    the directory. Imported ontologies are catalog links, not rdfxml/
+    entries, and are not written. Nothing in this script is added to
+    the zip.
 #>
 [CmdletBinding()]
 param(
@@ -125,8 +132,7 @@ function Write-OntologyDocuments {
         $namespaces = [System.Xml.XmlNamespaceManager]::new($catalog.NameTable)
         $namespaces.AddNamespace('c', 'urn:oasis:names:tc:entity:xmlns:xml:catalog')
         $nodes = @($catalog.SelectNodes('/c:catalog/c:uri', $namespaces) | Sort-Object { $_.GetAttribute('name') })
-        $written = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        $releaseUrl = "https://github.com/$Repository/releases/tag/$Tag"
+        $locals = [System.Collections.Generic.List[object]]::new()
         foreach ($node in $nodes) {
             $iri = $node.GetAttribute('name')
             $target = $node.GetAttribute('uri')
@@ -139,24 +145,64 @@ function Write-OntologyDocuments {
             if (-not $document) {
                 continue
             }
-            $relative = Get-SiteRelativePath $document
             $versionIri = Get-VersionIri -OntologyIri $iri -VersionDate $versionDate
             $bytes = Read-ZipBytes -Zip $zip -EntryName $target
-            $currentRelative = "$relative.rdf"
-            $versionRelative = "$relative/$versionDate"
-            $versionRdfRelative = "$versionRelative.rdf"
-            $htmlRelative = "$relative/index.html"
-            Write-SiteFile -Root $Destination -Relative $currentRelative -Bytes $bytes -Written $written
-            Write-SiteFile -Root $Destination -Relative $versionRelative -Bytes $bytes -Written $written
-            Write-SiteFile -Root $Destination -Relative $versionRdfRelative -Bytes $bytes -Written $written
+            $locals.Add([pscustomobject]@{
+                    Iri             = $iri
+                    Document        = $document
+                    VersionIri      = $versionIri
+                    Relative        = (Get-SiteRelativePath $document)
+                    VersionRelative = (Get-SiteRelativePath $versionIri)
+                    Bytes           = $bytes
+                })
+        }
+        $byDocument = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)
+        foreach ($local in $locals) {
+            if (-not $byDocument.ContainsKey($local.Document)) {
+                $byDocument[$local.Document] = [System.Collections.Generic.List[string]]::new()
+            }
+            $byDocument[$local.Document].Add($local.Iri)
+        }
+        $owners = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)
+        foreach ($document in @($byDocument.Keys)) {
+            $owners[$document] = Get-DocumentOwnerIri -OntologyIris @($byDocument[$document])
+        }
+        $versionPaths = @($locals | ForEach-Object { [string]$_.VersionRelative })
+        $written = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $releaseUrl = "https://github.com/$Repository/releases/tag/$Tag"
+        foreach ($local in $locals) {
+            # A bare version IRI is a prefix of each fragment version IRI.
+            # The date path has to be a directory, so the primary bytes
+            # stay on the .rdf sibling.
+            $holdsLonger = $false
+            $nested = "$($local.VersionRelative)/"
+            foreach ($other in $versionPaths) {
+                if ($other.StartsWith($nested, [System.StringComparison]::Ordinal)) {
+                    $holdsLonger = $true
+                    break
+                }
+            }
+            if (-not $holdsLonger) {
+                Write-SiteFile -Root $Destination -Relative $local.VersionRelative -Bytes $local.Bytes -Written $written
+            }
+            Write-SiteFile -Root $Destination -Relative "$($local.VersionRelative).rdf" -Bytes $local.Bytes -Written $written
+            $owner = $owners[$local.Document]
+            if (-not ($owner -and ($owner -ceq $local.Iri))) {
+                continue
+            }
+            Write-SiteFile -Root $Destination -Relative "$($local.Relative).rdf" -Bytes $local.Bytes -Written $written
+            $versionLink = $local.VersionIri
+            if ($holdsLonger) {
+                $versionLink = "$($local.VersionIri).rdf"
+            }
             $html = New-OntologyIndexHtml `
-                -CurrentRdfUrl "$document.rdf" `
-                -VersionIri $versionIri `
+                -CurrentRdfUrl "$($local.Document).rdf" `
+                -VersionIri $versionLink `
                 -VersionDate $versionDate `
                 -ReleaseUrl $releaseUrl `
                 -Tag $Tag
             $htmlBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($html.Replace("`r`n", "`n"))
-            Write-SiteFile -Root $Destination -Relative $htmlRelative -Bytes $htmlBytes -Written $written
+            Write-SiteFile -Root $Destination -Relative "$($local.Relative)/index.html" -Bytes $htmlBytes -Written $written
         }
     } finally {
         $zip.Dispose()

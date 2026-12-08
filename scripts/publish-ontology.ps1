@@ -9,11 +9,15 @@
     release tag (YYYY-MM-DD), dcterms:license
     https://creativecommons.org/licenses/by/4.0/, and owl:priorVersion
     when an earlier vYYYY.MM.DD.N tag names a different date. The version
-    IRI is the fragment-less ontology IRI plus /YYYY-MM-DD. RDF/XML is
+    IRI is the fragment-less ontology IRI plus /YYYY-MM-DD. A non-empty
+    fragment is one more path segment, so #alignment is
+    <document>/YYYY-MM-DD/alignment and a bare # stays
+    <document>/YYYY-MM-DD. RDF/XML is
     written under rdfxml/ by Apache Jena riot 4.10.0 from that stamped
     Turtle. catalog.xml at the zip root stays an OASIS catalog of uri
     entries. catalog-v001.xml beside each RDF/XML file rewriteURI-maps
-    the hash namespace onto the local file. An ontology IRI names the
+    each version IRI and each full ontology IRI onto that file. The bare
+    document URL maps only to the primary file. An ontology IRI names the
     RDF/XML file in the zip. A duplicate ontology IRI fails. An
     owl:imports IRI that this zip does not declare stays a link. A pin of
     a hiltonroscoe.com ontology uses that pin's version IRI. Any other
@@ -454,10 +458,11 @@ function Get-StampedVersionIri {
 
     # document-path.ps1 owns Get-VersionIri for hiltonroscoe.com. Calling
     # it keeps the zip's version IRI identical to the Pages path. Other
-    # ontology IRIs still get the fragment-less IRI plus /YYYY-MM-DD.
+    # ontology IRIs get the fragment-less IRI plus /YYYY-MM-DD, and a
+    # non-empty fragment is the same extra path segment.
     $published = Get-VersionIri -OntologyIri $OntologyIri -VersionDate $Date
     if ($published) { return $published }
-    return "$(Get-DocumentIri $OntologyIri)/$Date"
+    return (Add-FragmentSegment -VersionBase "$(Get-DocumentIri $OntologyIri)/$Date" -OntologyIri $OntologyIri)
 }
 
 function Get-ReleaseTurtle {
@@ -725,7 +730,8 @@ function Get-SortedRewrites {
         [pscustomobject]@{ Start = [string]$key; Prefix = [string]$Map[$key] }
     }
     # Protégé keeps the first matching rewriteURI. Longer prefixes go
-    # first so the dated version IRI is not swallowed by the namespace.
+    # first so #alignment is not swallowed by the bare # namespace, and
+    # the dated version IRI is not swallowed by the document URL.
     return @($rows | Sort-Object @{ Expression = { $_.Start.Length }; Descending = $true }, @{ Expression = { $_.Start }; Descending = $false })
 }
 
@@ -762,6 +768,21 @@ function Write-ProtegeCatalogs {
     )
 
     if (@($Published).Count -eq 0) { return }
+    $publishedItems = @($Published)
+    $grouped = New-IriMap
+    foreach ($ont in $publishedItems) {
+        $base = Get-DocumentIri $ont.Iri
+        if (-not $grouped.ContainsKey($base)) {
+            $grouped[$base] = [System.Collections.Generic.List[string]]::new()
+        }
+        if (-not $grouped[$base].Contains($ont.Iri)) {
+            $grouped[$base].Add($ont.Iri)
+        }
+    }
+    $owners = New-IriMap
+    foreach ($base in @($grouped.Keys)) {
+        $owners[$base] = Get-DocumentOwnerIri -OntologyIris @($grouped[$base])
+    }
     $dirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($rdfRel in $RdfRelativePaths) {
         $slash = $rdfRel.LastIndexOf('/')
@@ -771,15 +792,22 @@ function Write-ProtegeCatalogs {
     }
     foreach ($dir in @($dirs | Sort-Object)) {
         $map = New-IriMap
-        foreach ($ont in $Published) {
+        foreach ($ont in $publishedItems) {
             $base = Get-DocumentIri $ont.Iri
             $prefix = Get-RelativeReference -FromDirectory $dir -ToFile $ont.Rdf
-            Add-CatalogRewrite -Map $map -Start "$base/$VersionDate" -Prefix $prefix
+            $versionIri = Get-StampedVersionIri -OntologyIri $ont.Iri -Date $VersionDate
+            Add-CatalogRewrite -Map $map -Start $versionIri -Prefix $prefix
             if (-not [string]::IsNullOrEmpty($PriorDate)) {
-                $priorIri = "$base/$PriorDate"
+                $priorIri = Get-StampedVersionIri -OntologyIri $ont.Iri -Date $PriorDate
                 Add-CatalogRewrite -Map $map -Start $priorIri -Prefix $priorIri
             }
-            Add-CatalogRewrite -Map $map -Start $base -Prefix $prefix
+            # Longer than the document URL, so the longest prefix opens
+            # this file instead of the primary ontology.
+            Add-CatalogRewrite -Map $map -Start $ont.Iri -Prefix $prefix
+            $owner = $owners[$base]
+            if ($owner -and ($owner -ceq $ont.Iri)) {
+                Add-CatalogRewrite -Map $map -Start $base -Prefix $prefix
+            }
         }
         $relative = 'catalog-v001.xml'
         if ($dir -ne '') { $relative = "$dir/catalog-v001.xml" }
@@ -788,6 +816,9 @@ function Write-ProtegeCatalogs {
     }
 }
 
+# Dot-sourcing loads the functions. -File publishes ontology.zip.
+# return in a dot-sourced script would leave the caller's scope.
+if ($MyInvocation.InvocationName -ne '.') {
 $root = (Get-Location).Path
 $ontologyRoot = Join-Path $root 'ontology'
 if (-not (Test-Path -LiteralPath $ontologyRoot -PathType Container)) {
@@ -901,3 +932,4 @@ try {
         Remove-Item -LiteralPath $partial -Force
     }
 }
+} # -File publish ends here.
