@@ -4,13 +4,17 @@
 
     The ontology IRI is the unversioned series. Its document URL is that
     IRI with the fragment removed. The version IRI is the document URL
-    plus /YYYY-MM-DD. GitHub Pages does not negotiate Accept, and a
+    plus /YYYY-MM-DD. A non-empty fragment is one more path segment, so
+    #alignment is <document>/YYYY-MM-DD/alignment. A bare # stays
+    <document>/YYYY-MM-DD. GitHub Pages does not negotiate Accept, and a
     version IRI is a child of the document path, so that path is a
     directory. The current RDF/XML is the sibling file Pages serves as
-    application/rdf+xml (<document>.rdf). The version file is the
-    extensionless version IRI path, and the same bytes are also written
-    at <version>.rdf. index.html sits in the document directory, beside
-    the version file.
+    application/rdf+xml (<document>.rdf), and only the primary ontology
+    is written there. The version file is the extensionless version IRI
+    path, and the same bytes are also written at <version>.rdf. When a
+    fragment version needs the bare date path as a directory, the
+    primary version stays at that .rdf file. index.html sits in the
+    document directory for the primary ontology.
 #>
 
 function ConvertTo-CalendarDate {
@@ -92,6 +96,63 @@ function Get-DocumentUrl {
     return ('https://hiltonroscoe.com' + $path.TrimEnd('/'))
 }
 
+function Get-IriFragment {
+    param([string] $OntologyIri)
+
+    if ([string]::IsNullOrEmpty($OntologyIri)) {
+        return $null
+    }
+    $hash = $OntologyIri.IndexOf('#')
+    if ($hash -lt 0 -or $hash -ge ($OntologyIri.Length - 1)) {
+        return $null
+    }
+    return $OntologyIri.Substring($hash + 1)
+}
+
+function Add-FragmentSegment {
+    param(
+        [string] $VersionBase,
+        [string] $OntologyIri
+    )
+
+    $fragment = Get-IriFragment $OntologyIri
+    if ([string]::IsNullOrEmpty($fragment)) {
+        return $VersionBase
+    }
+    # One path segment. A slash would nest another directory, and '.' or
+    # '..' would leave the version directory.
+    if ($fragment -eq '.' -or $fragment -eq '..' -or
+        $fragment.StartsWith('.') -or $fragment.StartsWith('_') -or
+        $fragment -cmatch '[\\/#?\s]') {
+        throw "ontology fragment is not a path segment: $OntologyIri"
+    }
+    return "$VersionBase/$fragment"
+}
+
+function Test-BareOntologyIri {
+    param([string] $OntologyIri)
+
+    return [string]::IsNullOrEmpty((Get-IriFragment $OntologyIri))
+}
+
+function Get-DocumentOwnerIri {
+    param([string[]] $OntologyIris)
+
+    # The bare '#' ontology owns the document URL. That file is
+    # foundational.rdf when alignment and the other fragment files are
+    # published beside it. A document with one ontology owns its URL
+    # even when that ontology has a fragment.
+    $iris = @($OntologyIris | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $bare = @($iris | Where-Object { Test-BareOntologyIri $_ } | Sort-Object)
+    if ($bare.Count -ge 1) {
+        return [string]$bare[0]
+    }
+    if ($iris.Count -eq 1) {
+        return [string]$iris[0]
+    }
+    return $null
+}
+
 function Get-VersionIri {
     param(
         [string] $OntologyIri,
@@ -107,7 +168,7 @@ function Get-VersionIri {
     }
     # Reject a date that is only digits and dashes, such as 2026-13-40.
     $null = ConvertTo-CalendarDate $VersionDate.Substring(0, 4) $VersionDate.Substring(5, 2) $VersionDate.Substring(8, 2)
-    return "$document/$VersionDate"
+    return (Add-FragmentSegment -VersionBase "$document/$VersionDate" -OntologyIri $OntologyIri)
 }
 
 function Get-PinnedImportUri {
@@ -171,7 +232,15 @@ function New-OntologyIndexHtml {
     $release = ConvertTo-HtmlText $ReleaseUrl
     $date = ConvertTo-HtmlText $VersionDate
     $tag = ConvertTo-HtmlText $Tag
-    $title = ConvertTo-HtmlText (($VersionIri -split '/')[-2])
+    # A fragment version IRI ends in /YYYY-MM-DD/<fragment>, so the
+    # second-to-last segment is the date. The document name is the
+    # current RDF file.
+    $rdfName = ($CurrentRdfUrl -split '/')[-1]
+    $rdfSuffix = '.rdf'
+    if ($rdfName.EndsWith($rdfSuffix, [System.StringComparison]::Ordinal)) {
+        $rdfName = $rdfName.Substring(0, $rdfName.Length - $rdfSuffix.Length)
+    }
+    $title = ConvertTo-HtmlText $rdfName
     return @"
 <!DOCTYPE html>
 <html lang="en">

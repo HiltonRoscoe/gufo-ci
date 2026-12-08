@@ -137,6 +137,16 @@ jobs:
               rm -rf "$site"
               git_auth clone --depth 1 --branch master \
                 "https://github.com/HiltonRoscoe/CommonDataFormats.git" "$site"
+              # A fragment version lives under the date path. An earlier
+              # release of that same date left the path as a file, and cp
+              # cannot replace a file with a directory.
+              while IFS= read -r -d '' dir; do
+                rel="${dir#"$stage"/}"
+                dest="$site/$rel"
+                if [ -f "$dest" ]; then
+                  rm -f "$dest"
+                fi
+              done < <(find "$stage" -mindepth 1 -type d -print0)
               cp -a "$stage"/. "$site"/
               git -C "$site" config user.name "gufo-release"
               git -C "$site" config user.email "gufo-release@users.noreply.github.com"
