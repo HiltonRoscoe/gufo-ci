@@ -60,8 +60,17 @@ $html = New-OntologyIndexHtml `
     -VersionDate '2026-12-05' `
     -ReleaseUrl 'https://github.com/HiltonRoscoe/gufo-markup/releases/tag/v2026.12.05.1' `
     -Tag 'v2026.12.05.1'
-if ($html -match 'owl:Class' -or $html -notmatch 'markup\.rdf' -or $html -notmatch 'releases/tag/v2026\.12\.05\.1') {
+if ($html -match 'owl:Class' -or $html -notmatch 'markup\.rdf' -or $html -notmatch 'releases/tag/v2026\.12\.05\.1' -or $html -notmatch '<title>markup</title>') {
     throw 'index.html is not the short link page'
+}
+$fragmentHtml = New-OntologyIndexHtml `
+    -CurrentRdfUrl 'https://hiltonroscoe.com/ns/gufo/xproc.rdf' `
+    -VersionIri 'https://hiltonroscoe.com/ns/gufo/xproc/2026-12-08/alignment' `
+    -VersionDate '2026-12-08' `
+    -ReleaseUrl 'https://github.com/HiltonRoscoe/gufo-xproc/releases/tag/v2026.12.08.1' `
+    -Tag 'v2026.12.08.1'
+if ($fragmentHtml -notmatch '<title>xproc</title>') {
+    throw "fragment index title is not the document name: $fragmentHtml"
 }
 
 Add-Type -AssemblyName System.IO.Compression

@@ -232,7 +232,15 @@ function New-OntologyIndexHtml {
     $release = ConvertTo-HtmlText $ReleaseUrl
     $date = ConvertTo-HtmlText $VersionDate
     $tag = ConvertTo-HtmlText $Tag
-    $title = ConvertTo-HtmlText (($VersionIri -split '/')[-2])
+    # A fragment version IRI ends in /YYYY-MM-DD/<fragment>, so the
+    # second-to-last segment is the date. The document name is the
+    # current RDF file.
+    $rdfName = ($CurrentRdfUrl -split '/')[-1]
+    $rdfSuffix = '.rdf'
+    if ($rdfName.EndsWith($rdfSuffix, [System.StringComparison]::Ordinal)) {
+        $rdfName = $rdfName.Substring(0, $rdfName.Length - $rdfSuffix.Length)
+    }
+    $title = ConvertTo-HtmlText $rdfName
     return @"
 <!DOCTYPE html>
 <html lang="en">
