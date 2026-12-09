@@ -98,9 +98,16 @@ jobs:
               printf '%s\n' "$create_out"
             fi
           fi
-          if ! merge_out=$(gh pr merge --auto --merge "$branch" 2>&1); then
+          # Leave the pull request open only when this repository does not allow
+          # auto-merge. A missing pull request, a permissions error, or a rejected
+          # merge method fails the step.
+          if merge_out=$(gh pr merge --auto --merge "$branch" 2>&1); then
+            printf '%s\n' "$merge_out"
+          elif printf '%s\n' "$merge_out" | grep -Eiq 'auto[- ]?merge is not allowed'; then
             printf '%s\n' "$merge_out"
             echo "Auto-merge is not enabled on this repository; leaving the pull request open."
           else
             printf '%s\n' "$merge_out"
+            echo "::error::Could not enable auto-merge for $branch."
+            exit 1
           fi
