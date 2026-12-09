@@ -746,7 +746,10 @@ jobs:
               if rate_limited "$hdr" "$body" "$err"; then
                 return 0
               fi
-              if [ "$code" != "403" ] && [ "$code" != "429" ]; then
+              # release create and release upload name a URL whose GET often succeeds.
+              # A real status from that GET is not a rate limit. Retry only when the
+              # follow-up never answered, so there is no body to judge.
+              if [ -z "$code" ] || [ "$code" = "000" ]; then
                 return 0
               fi
             fi
