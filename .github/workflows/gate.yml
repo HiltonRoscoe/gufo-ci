@@ -10,7 +10,8 @@ on:
 jobs:
   gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Maven, then one rate-limit wait of at most 15 minutes.
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -94,6 +95,172 @@ jobs:
           WF_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
+          # The token stays in http.extraheader, which is what a private repository
+          # requires. git does not keep a 403 or 429 body, so a failed fetch is followed
+          # by one read of the same authenticated info/refs URL. The body is logged and
+          # the step sleeps until the rate-limit reset. Bound: 6 attempts, and a wait
+          # longer than 900 seconds fails the step.
+
+          rate_limit_attempts=6
+          rate_limit_max_wait=900
+
+          redact_file() {
+            local file="$1" line b64=""
+            if [ -n "${GUFO_TOKEN:-}" ]; then
+              b64=$(printf 'x-access-token:%s' "$GUFO_TOKEN" | base64 -w0)
+            fi
+            while IFS= read -r line || [ -n "$line" ]; do
+              if [ -n "${GUFO_TOKEN:-}" ]; then
+                line=${line//$GUFO_TOKEN/***redacted***}
+              fi
+              if [ -n "$b64" ]; then
+                line=${line//$b64/***redacted***}
+              fi
+              case "$line" in
+                *Authorization:*) continue ;;
+              esac
+              printf '%s\n' "$line"
+            done < "$file"
+          }
+
+          rate_limited() {
+            local hdr="$1" body="$2" err="$3" remaining=""
+            if [ -f "$hdr" ] && grep -qi '^retry-after:' "$hdr"; then
+              return 0
+            fi
+            if [ -f "$hdr" ]; then
+              remaining=$(grep -i '^x-ratelimit-remaining:' "$hdr" | head -n1 | tr -d '[:space:]' | cut -d: -f2 || true)
+              if [ "$remaining" = "0" ]; then
+                return 0
+              fi
+            fi
+            if grep -qi 'rate limit' "$body" "$err"; then
+              return 0
+            fi
+            return 1
+          }
+
+          # Prints the sleep, in seconds. Retry-After wins, then X-RateLimit-Reset,
+          # then a short backoff when the response names a rate limit but no clock.
+
+          rate_limit_wait() {
+            local hdr="$1" attempt="$2" max_wait="$3"
+            local reset="" retry_after="" now wait
+            reset=$(grep -i '^x-ratelimit-reset:' "$hdr" | head -n1 | tr -d '[:space:]' | cut -d: -f2 || true)
+            retry_after=$(grep -i '^retry-after:' "$hdr" | head -n1 | tr -d '[:space:]' | cut -d: -f2 || true)
+            now=$(date +%s)
+            if [[ "$retry_after" =~ ^[0-9]+$ ]]; then
+              wait=$retry_after
+            elif [[ "$reset" =~ ^[0-9]+$ ]]; then
+              wait=$((reset - now))
+            else
+              wait=$((attempt * 30))
+            fi
+            if [ "$wait" -lt 1 ]; then
+              wait=1
+            fi
+            if [ "$wait" -gt "$max_wait" ]; then
+              echo "::error::rate-limit reset is ${wait}s away, past the ${max_wait}s bound" >&2
+              return 1
+            fi
+            printf '%s\n' "$wait"
+          }
+
+          should_retry_fetch() {
+            local code="$1" git_http="$2" hdr="$3" body="$4" err="$5"
+            if [ "$code" = "429" ] || [ "$git_http" = "429" ]; then
+              return 0
+            fi
+            if [ "$code" != "403" ] && [ "$git_http" != "403" ]; then
+              return 1
+            fi
+            if rate_limited "$hdr" "$body" "$err"; then
+              return 0
+            fi
+            # git said 403 and the follow-up read did not return a body to judge.
+            if [ "$git_http" = "403" ] && [ "$code" != "403" ]; then
+              return 0
+            fi
+            return 1
+          }
+
+          fetch_pinned_tree() {
+            local dest="$1" repo="$2" sha="$3"
+            local attempts="${rate_limit_attempts:-6}" max_wait="${rate_limit_max_wait:-900}"
+            local attempt=1 auth url probe err hdr body code git_http wait
+            case "$dest" in
+              /*/*) ;;
+              *)
+                echo "::error::refusing to fetch into '${dest}'" >&2
+                return 1
+                ;;
+            esac
+            if [ -z "$repo" ] || [ -z "$sha" ]; then
+              echo "::error::repository and sha are required" >&2
+              return 1
+            fi
+            if [ -z "${GUFO_TOKEN:-}" ]; then
+              echo "::error::gufo-token is required to fetch ${repo}" >&2
+              return 1
+            fi
+            export GIT_TERMINAL_PROMPT=0
+            auth="Authorization: Basic $(printf 'x-access-token:%s' "$GUFO_TOKEN" | base64 -w0)"
+            url="https://github.com/${repo}.git"
+            probe="${url}/info/refs?service=git-upload-pack"
+            while [ "$attempt" -le "$attempts" ]; do
+              rm -rf "$dest"
+              git init -q "$dest"
+              err=$(mktemp)
+              if git -C "$dest" -c "http.https://github.com/.extraheader=${auth}" \
+                  fetch --depth 1 "$url" "$sha" 2>"$err"; then
+                rm -f "$err"
+                git -C "$dest" checkout -q FETCH_HEAD
+                return 0
+              fi
+              echo "git fetch of ${repo}@${sha} failed:" >&2
+              redact_file "$err" >&2
+              git_http=$(sed -n 's/.*returned error: \([0-9][0-9][0-9]\).*/\1/p' "$err" | head -n1 || true)
+              hdr=$(mktemp)
+              body=$(mktemp)
+              code=$(curl -sS -D "$hdr" -o "$body" -w "%{http_code}" -H "$auth" "$probe" || true)
+              if [ "$code" = "403" ] || [ "$code" = "429" ]; then
+                echo "response body:" >&2
+                redact_file "$body" >&2
+              elif [ -n "$git_http" ]; then
+                echo "response body unavailable (probe HTTP ${code:-none})" >&2
+              fi
+              if ! should_retry_fetch "$code" "$git_http" "$hdr" "$body" "$err"; then
+                echo "::error::git fetch of ${repo}@${sha} failed" >&2
+                rm -f "$err" "$hdr" "$body"
+                return 1
+              fi
+              if [ "$attempt" -ge "$attempts" ]; then
+                echo "::error::gave up after ${attempts} attempts fetching ${repo}@${sha}" >&2
+                rm -f "$err" "$hdr" "$body"
+                return 1
+              fi
+              if [ "$code" = "403" ] || [ "$code" = "429" ]; then
+                wait=$(rate_limit_wait "$hdr" "$attempt" "$max_wait") || {
+                  rm -f "$err" "$hdr" "$body"
+                  return 1
+                }
+              else
+                wait=$((attempt * 30))
+                if [ "$wait" -gt "$max_wait" ]; then
+                  echo "::error::rate-limit backoff is ${wait}s, past the ${max_wait}s bound" >&2
+                  rm -f "$err" "$hdr" "$body"
+                  return 1
+                fi
+              fi
+              echo "sleeping ${wait}s until the rate-limit reset (attempt ${attempt} of ${attempts})" >&2
+              rm -f "$err" "$hdr" "$body"
+              sleep "$wait"
+              attempt=$((attempt + 1))
+            done
+            echo "::error::gave up fetching ${repo}@${sha}" >&2
+            return 1
+          }
+
           if [ ! -f ontology/coverage.ttl ]; then
             echo "No ontology/coverage.ttl; skipping coverage summary."
             exit 0
@@ -102,16 +269,18 @@ jobs:
             echo "job context unavailable; skipping coverage summary."
             exit 0
           fi
-          status=$(curl -sS -o coverage-summary.mjs -w "%{http_code}" \
-            -H "Authorization: Bearer $GUFO_TOKEN" \
-            -H "Accept: application/vnd.github.raw+json" \
-            -H "X-GitHub-Api-Version: 2026-03-10" \
-            "https://api.github.com/repos/${WF_REPO}/contents/scripts/coverage-summary.mjs?ref=${WF_SHA}")
-          if [ "$status" != "200" ]; then
-            echo "::error::coverage-summary.mjs download returned HTTP ${status}"
+          if [ -z "${GUFO_TOKEN:-}" ]; then
+            echo "::error::gufo-token is required to fetch ${WF_REPO}"
+            exit 1
+          fi
+          tree="${RUNNER_TEMP}/gufo-ci-tree"
+          fetch_pinned_tree "$tree" "$WF_REPO" "$WF_SHA"
+          script="${tree}/scripts/coverage-summary.mjs"
+          if [ ! -f "$script" ]; then
+            echo "::error::pinned tree is missing scripts/coverage-summary.mjs"
             exit 1
           fi
           {
             echo "## Clause coverage"
-            node coverage-summary.mjs ontology/coverage.ttl
+            node "$script" ontology/coverage.ttl
           } >> "$GITHUB_STEP_SUMMARY"

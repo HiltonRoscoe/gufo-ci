@@ -18,14 +18,15 @@ on:
     secrets:
       gufo-token:
         description: >
-          PAT with read access to this private repository, used to download
+          PAT with read access to this private repository, used to fetch
           scripts/eventb-prove.ps1. The release upload uses the same token.
         required: false
 
 jobs:
   rodin:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Rodin, plus one rate-limit wait of at most 15 minutes.
+    timeout-minutes: 40
     permissions:
       contents: write
     steps:
@@ -56,20 +57,187 @@ jobs:
           WF_SHA: ${{ job.workflow_sha }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
           if (-not $env:GUFO_TOKEN) {
-              throw 'gufo-token is required to download scripts/eventb-prove.ps1'
+              throw 'gufo-token is required to fetch scripts/eventb-prove.ps1'
           }
           if (-not $env:WF_REPO -or -not $env:WF_SHA) {
               throw 'workflow repository context is missing'
           }
-          $script = Join-Path $env:RUNNER_TEMP 'eventb-prove.ps1'
-          $uri = "https://api.github.com/repos/$($env:WF_REPO)/contents/scripts/eventb-prove.ps1?ref=$($env:WF_SHA)"
-          $headers = @{
-              Authorization = "Bearer $($env:GUFO_TOKEN)"
-              Accept = 'application/vnd.github.raw+json'
-              'X-GitHub-Api-Version' = '2026-03-10'
+          $RateLimitAttempts = 6
+          $RateLimitMaxWait = 900
+          # Token stays in http.extraheader. A 403 or 429 body is logged, then the
+          # step sleeps until the rate-limit reset. Bound: 6 attempts, and a wait
+          # longer than 900 seconds fails the step. git does not keep that body, so
+          # a failed fetch is followed by one read of the same authenticated
+          # info/refs URL.
+
+          function Write-RedactedFile {
+              param([string] $Path)
+              if (-not (Test-Path -LiteralPath $Path)) { return }
+              $text = [System.IO.File]::ReadAllText($Path)
+              $token = $env:GUFO_TOKEN
+              if ($token) {
+                  $text = $text.Replace($token, '***redacted***')
+                  $b64 = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$token"))
+                  $text = $text.Replace($b64, '***redacted***')
+              }
+              foreach ($line in ($text -split "`r?`n")) {
+                  if ($line -match 'Authorization:') { continue }
+                  Write-Host $line
+              }
           }
-          Invoke-WebRequest -Uri $uri -Headers $headers -OutFile $script
+
+          function Get-HeaderValue {
+              param([string] $Path, [string] $Name)
+              if (-not (Test-Path -LiteralPath $Path)) { return $null }
+              foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+                  $line = $line.TrimEnd("`r")
+                  $idx = $line.IndexOf(':')
+                  if ($idx -lt 1) { continue }
+                  $key = $line.Substring(0, $idx).Trim()
+                  if ($key.Equals($Name, [StringComparison]::OrdinalIgnoreCase)) {
+                      return $line.Substring($idx + 1).Trim()
+                  }
+              }
+              return $null
+          }
+
+          function Test-RateLimitSignal {
+              param([string] $HeaderFile, [string] $BodyFile, [string] $ErrorText)
+              $retryAfter = Get-HeaderValue -Path $HeaderFile -Name 'Retry-After'
+              if ($retryAfter) { return $true }
+              $remaining = Get-HeaderValue -Path $HeaderFile -Name 'X-RateLimit-Remaining'
+              if ($remaining -eq '0') { return $true }
+              $body = ''
+              if ($BodyFile -and (Test-Path -LiteralPath $BodyFile)) {
+                  $body = [System.IO.File]::ReadAllText($BodyFile)
+              }
+              if ("$body`n$ErrorText" -match '(?i)rate limit') { return $true }
+              return $false
+          }
+
+          function Get-RateLimitWait {
+              param([string] $HeaderFile, [int] $Attempt, [int] $MaxWait)
+              $retryAfter = Get-HeaderValue -Path $HeaderFile -Name 'Retry-After'
+              $reset = Get-HeaderValue -Path $HeaderFile -Name 'X-RateLimit-Reset'
+              $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+              $wait = $null
+              if ($retryAfter -match '^[0-9]+$') {
+                  $wait = [int]$retryAfter
+              } elseif ($reset -match '^[0-9]+$') {
+                  $wait = [int]([int64]$reset - $now)
+              } else {
+                  $wait = $Attempt * 30
+              }
+              if ($wait -lt 1) { $wait = 1 }
+              if ($wait -gt $MaxWait) {
+                  throw "rate-limit reset is ${wait}s away, past the ${MaxWait}s bound"
+              }
+              return $wait
+          }
+
+          function Get-CurlExecutable {
+              $cmd = @(Get-Command -Name curl -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
+              if ($cmd) { return [string]$cmd.Source }
+              if (Test-Path -LiteralPath '/usr/bin/curl') { return '/usr/bin/curl' }
+              throw 'curl is required to read a rate-limit response body'
+          }
+
+          function Invoke-PinnedFetch {
+              param(
+                  [Parameter(Mandatory = $true)][string] $Destination,
+                  [Parameter(Mandatory = $true)][string] $Repository,
+                  [Parameter(Mandatory = $true)][string] $Sha
+              )
+              $ErrorActionPreference = 'Stop'
+              $PSNativeCommandUseErrorActionPreference = $false
+              if ($Destination -notmatch '^/.+/.+') {
+                  throw "refusing to fetch into '$Destination'"
+              }
+              if (-not $env:GUFO_TOKEN) {
+                  throw "gufo-token is required to fetch $Repository"
+              }
+              $attempts = 6
+              $maxWait = 900
+              if ($null -ne $RateLimitAttempts) { $attempts = [int]$RateLimitAttempts }
+              if ($null -ne $RateLimitMaxWait) { $maxWait = [int]$RateLimitMaxWait }
+              $env:GIT_TERMINAL_PROMPT = '0'
+              $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$($env:GUFO_TOKEN)"))
+              $auth = "Authorization: Basic $basic"
+              $url = "https://github.com/$Repository.git"
+              $probe = "$url/info/refs?service=git-upload-pack"
+              $curl = Get-CurlExecutable
+              for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+                  if (Test-Path -LiteralPath $Destination) {
+                      Remove-Item -LiteralPath $Destination -Recurse -Force
+                  }
+                  & git init -q $Destination
+                  if ($LASTEXITCODE -ne 0) { throw "git init of $Destination failed" }
+                  $errFile = New-TemporaryFile
+                  & git -C $Destination -c "http.https://github.com/.extraheader=$auth" fetch --depth 1 $url $Sha 2>$errFile
+                  if ($LASTEXITCODE -eq 0) {
+                      Remove-Item -LiteralPath $errFile -Force
+                      & git -C $Destination checkout -q FETCH_HEAD
+                      if ($LASTEXITCODE -ne 0) { throw "git checkout of $Repository@$Sha failed" }
+                      return
+                  }
+                  $gitError = [System.IO.File]::ReadAllText($errFile.FullName)
+                  Write-Host "git fetch of ${Repository}@${Sha} failed:"
+                  Write-RedactedFile -Path $errFile.FullName
+                  $gitHttp = $null
+                  if ($gitError -match 'returned error: ([0-9]{3})') { $gitHttp = $Matches[1] }
+                  $hdr = New-TemporaryFile
+                  $body = New-TemporaryFile
+                  $code = & $curl -sS -D $hdr.FullName -o $body.FullName -w '%{http_code}' -H $auth $probe
+                  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$code)) {
+                      $code = '000'
+                  } else {
+                      $code = ([string]$code).Trim()
+                  }
+                  if ($code -eq '403' -or $code -eq '429') {
+                      Write-Host 'response body:'
+                      Write-RedactedFile -Path $body.FullName
+                  } elseif ($gitHttp) {
+                      Write-Host "response body unavailable (probe HTTP $code)"
+                  }
+                  $retry = $false
+                  if ($code -eq '429' -or $gitHttp -eq '429') {
+                      $retry = $true
+                  } elseif ($code -eq '403' -or $gitHttp -eq '403') {
+                      if (Test-RateLimitSignal -HeaderFile $hdr.FullName -BodyFile $body.FullName -ErrorText $gitError) {
+                          $retry = $true
+                      } elseif ($gitHttp -eq '403' -and $code -ne '403') {
+                          $retry = $true
+                      }
+                  }
+                  if (-not $retry) {
+                      Remove-Item -LiteralPath $errFile, $hdr, $body -Force
+                      throw "git fetch of ${Repository}@${Sha} failed"
+                  }
+                  if ($attempt -ge $attempts) {
+                      Remove-Item -LiteralPath $errFile, $hdr, $body -Force
+                      throw "gave up after $attempts attempts fetching ${Repository}@${Sha}"
+                  }
+                  if ($code -eq '403' -or $code -eq '429') {
+                      $wait = Get-RateLimitWait -HeaderFile $hdr.FullName -Attempt $attempt -MaxWait $maxWait
+                  } else {
+                      $wait = $attempt * 30
+                      if ($wait -gt $maxWait) {
+                          Remove-Item -LiteralPath $errFile, $hdr, $body -Force
+                          throw "rate-limit backoff is ${wait}s, past the ${maxWait}s bound"
+                      }
+                  }
+                  Write-Host "sleeping ${wait}s until the rate-limit reset (attempt $attempt of $attempts)"
+                  Remove-Item -LiteralPath $errFile, $hdr, $body -Force
+                  Start-Sleep -Seconds $wait
+              }
+              throw "gave up fetching ${Repository}@${Sha}"
+          }
+          $tree = Join-Path $env:RUNNER_TEMP 'gufo-ci-tree'
+          Invoke-PinnedFetch -Destination $tree -Repository $env:WF_REPO -Sha $env:WF_SHA
+          $script = Join-Path $env:RUNNER_TEMP 'eventb-prove.ps1'
+          Copy-Item -LiteralPath (Join-Path $tree 'scripts/eventb-prove.ps1') -Destination $script -Force
           $models = Join-Path $env:RUNNER_TEMP 'models'
           & pwsh -NoProfile -File $script `
               -OutputDirectory $models `
