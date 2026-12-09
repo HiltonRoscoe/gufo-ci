@@ -1,6 +1,6 @@
 # gufo-ci
 
-Shared CI/CD for the `gufo-*` ontology family: five reusable workflows that every family repository calls from thin per-repo workflow files. Private repository; access policy must be set to "Accessible from repositories owned by user.
+Shared CI/CD for the `gufo-*` ontology family: six reusable workflows that every family repository calls from thin per-repo workflow files. This repository is public. Diagrams of the callers and each workflow are in [docs/actions.md](docs/actions.md).
 
 ## The family standard
 
@@ -18,6 +18,7 @@ Shared CI/CD for the `gufo-*` ontology family: five reusable workflows that ever
 | notify.yml | the gate caller's `notify` job (main pushes only) | dispatch `dep-updated` to direct dependents |
 | cascade.yml | every repo's `.github/workflows/cascade.yml` (repository_dispatch) | bump the pin, open an auto-merge PR |
 | release.yml | every repo's `.github/workflows/release.yml` (push to main) | gate the merge, then tag `vYYYY.MM.DD.N`, publish `ontology.zip`, and copy RDF/XML to hiltonroscoe.com |
+| eventb.yml | a repo that opts in, from `.github/workflows/eventb.yml` and from the release caller’s `rodin-save` job | prove with Rodin; attach the save to the CalVer release only when that job sets `attach` |
 | pages.yml | every repo's `.github/workflows/pages.yml` (after the gate job succeeds on the default branch) | render `ci/viz.json` with pinned gufo-viz and deploy the HTML when a Pages site already exists |
 
 Required check name on `main` is `gate / gate` (caller job id + this repo's job name) — keep both ids stable.
