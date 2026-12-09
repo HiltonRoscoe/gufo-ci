@@ -6,11 +6,11 @@ Checked 9 December 2026 against `main` at `d7425e77c2c6b3b9fb08fcd2b42f97aa06fc4
 
 ## How a caller chooses the ref
 
-Gate, notify, and cascade callers that say `@v1` run the tag `ee7df297`. That tag stays there. Release, pages, and Event-B callers name a full SHA. A change on `main` reaches a caller when the ref on that uses line changes.
+Callers use `@main`. A uses line of `HiltonRoscoe/gufo-ci/.github/workflows/gate.yml@main` reads `gate.yml` from the tip of `main` when the caller starts. The same form works for notify, cascade, release, eventb, and pages. A merge to `main` waits for the next run of each caller. It does not start those runs by itself.
 
-A uses line of `HiltonRoscoe/gufo-ci/.github/workflows/gate.yml@main` reads `gate.yml` from the tip of `main` when the caller starts. The same form works for notify, cascade, release, eventb, and pages. A merge to `main` waits for the next run of each caller that names `@main`. It does not start those runs by itself. Callers in the family do not name `@main` today.
+A full SHA on a uses line is an explicit freeze, and the line says why. Tag `v1` stays at `ee7df29711e9174eec378369aa680bbc3cfafdea`. It is not the floating ref.
 
-`release.yml` calls `gate.yml` in this repository at the same ref the caller used. A release caller on a SHA therefore gates with that SHA, even when the standalone gate caller says `@v1`. The two copies match when both lines name the same ref.
+`release.yml` calls `gate.yml` in this repository at the same ref the caller used. A caller on `@main` therefore gates with that same tip. A caller that names a SHA on one line and `@main` on another gates those two jobs from different commits.
 
 `viz-ref` is a commit inside `pages.yml`, separate from the workflow ref. The default is `e513386381aa7a6e761cb768ddf425cdbeee83b7`. No caller passes another SHA, so each pages run uses the default baked into the pinned `pages.yml`.
 
@@ -63,7 +63,7 @@ flowchart LR
 
 A merge, squash, or rebase onto `main` starts two caller workflows at once. The gate workflow proves the commit and, when it is green, notifies dependents. The release workflow proves that same commit again, using the gate file that ships in the release pin, and then tags. Pages watches the caller named `gate`. The gate job inside release is its own workflow run, and pages stays tied to the caller.
 
-The Maven test on that push is the redundant part, once every change lands through a pull request. The pull request already ran `gate / gate` on the PR head. Release then runs `gate.yml` again on the commit that landed, and withholds the tag when that run is red. The standalone push runs the same test a third time on that commit. The two copies match when the gate caller and the release caller pin the same `gufo-ci` commit. Many gate callers still say `@v1` (`ee7df297`), and release callers pin a later SHA, so the two runs can be different copies of the same file.
+The Maven test on that push is the redundant part, once every change lands through a pull request. The pull request already ran `gate / gate` on the PR head. Release then runs `gate.yml` again on the commit that landed, and withholds the tag when that run is red. The standalone push runs the same test a third time on that commit. The two copies match when the gate caller and the release caller name the same ref. Both name `@main`, so they are the same tip.
 
 The push trigger stays because notify and pages hang on that workflow run. Notify is a second job in the caller `gate.yml`, and its condition is a push, which is what dispatches `dep-updated`. Pages listens for the workflow named `gate` to finish, and deploys when that run’s event was a push. Moving notify and pages onto their own push workflow would be what lets the extra Maven test go. `gufo-markup` `main` has branch protection off, so a direct push is allowed there. The release workflow still tests that push before a tag.
 
@@ -153,7 +153,7 @@ flowchart TD
 
 **Trigger.** The caller runs on a push to `main`. The shared workflow is `workflow_call` only. One release runs at a time for that repository. A later merge waits. The running release is not cancelled. Creating the CalVer tag does not start another release: the caller does not listen for tags.
 
-**What it does.** Its first job is `gate.yml` from the same pin. A red gate stops the release, with no tag. On a green gate, a tree that contains `ontology/**/*.ttl` builds `ontology.zip` (Turtle, RDF/XML from Apache Jena riot 4.10.0, and an OASIS XML catalog), pushes one lightweight tag `vYYYY.MM.DD.N`, and publishes a GitHub Release of that zip. The date is the merge commit’s committer timestamp in UTC. `N` is the same-day counter. A tag that already points at that commit is reused. A tree with no Turtle ontology succeeds and publishes nothing, which is the `gufo-harness` case. The job then copies that release’s `https://hiltonroscoe.com/ns/` documents onto `HiltonRoscoe/CommonDataFormats`, the site for hiltonroscoe.com. The workflow output `release-tag` is that CalVer name, empty when nothing was published. `v1` on `gufo-ci` is the workflow pin. This release does not move it.
+**What it does.** Its first job is `gate.yml` from the same pin. A red gate stops the release, with no tag. On a green gate, a tree that contains `ontology/**/*.ttl` builds `ontology.zip` (Turtle, RDF/XML from Apache Jena riot 4.10.0, and an OASIS XML catalog), pushes one lightweight tag `vYYYY.MM.DD.N`, and publishes a GitHub Release of that zip. The date is the merge commit’s committer timestamp in UTC. `N` is the same-day counter. A tag that already points at that commit is reused. A tree with no Turtle ontology succeeds and publishes nothing, which is the `gufo-harness` case. The job then copies that release’s `https://hiltonroscoe.com/ns/` documents onto `HiltonRoscoe/CommonDataFormats`, the site for hiltonroscoe.com. The workflow output `release-tag` is that CalVer name, empty when nothing was published. Tag `v1` stays at `ee7df29711e9174eec378369aa680bbc3cfafdea` and is not the floating ref. This release does not move it.
 
 **What it calls.** `gate.yml` in `gufo-ci`, then `scripts/document-path.ps1`, `scripts/publish-ontology.ps1`, and `scripts/publish-documents.ps1` from that pin, then the GitHub Release for the caller repository and a push to `CommonDataFormats`.
 
