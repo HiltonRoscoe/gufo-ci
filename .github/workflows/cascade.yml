@@ -13,7 +13,7 @@ on:
         type: string
     secrets:
       gufo-token:
-        description: PAT with contents write and pull-request write access
+        description: PAT with contents write. Opening the bump pull request also needs Pull requests write, which this workflow cannot grant.
         required: true
 
 jobs:
@@ -34,15 +34,27 @@ jobs:
           SHA: ${{ inputs.sha }}
           WF_REPO: ${{ job.workflow_repository }}
           WF_SHA: ${{ job.workflow_sha }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [ ! -f ci/upstream.lock ] || ! grep -q "^$DEP=" ci/upstream.lock; then
             echo "::error::$DEP is not pinned in ci/upstream.lock; nothing to cascade."
             exit 1
           fi
-          curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
-            "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/bump-lock.mjs" -o bump-lock.mjs
-          node bump-lock.mjs ci/upstream.lock "$DEP" "$SHA"
+          if [ -z "${WF_REPO}" ] || [ -z "${WF_SHA}" ]; then
+            echo "::error::workflow repository context is unavailable; cannot fetch scripts/bump-lock.mjs."
+            exit 1
+          fi
+          # Same authenticated fetch gate.yml uses for private upstreams.
+          # raw.githubusercontent.com fails when gufo-ci is private.
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$GUFO_TOKEN" | base64 -w0)"
+          script_dir=$(mktemp -d)
+          trap 'rm -rf "$script_dir"' EXIT
+          git init -q "$script_dir"
+          git -C "$script_dir" -c "http.https://github.com/.extraheader=$auth" \
+            fetch -q --depth 1 "https://github.com/${WF_REPO}.git" "$WF_SHA"
+          git -C "$script_dir" checkout -q FETCH_HEAD
+          node "$script_dir/scripts/bump-lock.mjs" ci/upstream.lock "$DEP" "$SHA"
           short=$(printf '%s' "$SHA" | cut -c1-10)
           branch="dep-bump/$DEP-$short"
           git config user.name "gufo-ci cascade"
@@ -56,14 +68,46 @@ jobs:
           git commit -q -m "Bump $DEP pin to $SHA (cascade)"
           git push -q -f origin "$branch"
           export GH_TOKEN="$GUFO_TOKEN"
+          title="Bump $DEP pin to $short"
+          body="Cascade from $DEP@$short. Auto-merges when the gate is green and this repository allows auto-merge. Otherwise the pull request stays open."
+          # gh pr create has no --auto flag (unknown flag: --auto). Open the
+          # pull request, then enable auto-merge. GraphQL createPullRequest
+          # and POST /repos/{owner}/{repo}/pulls both need Pull requests write
+          # on gufo-token. This workflow cannot grant that permission.
           if [ "$(gh pr list --head "$branch" --state open --json number -q 'length')" -gt 0 ]; then
             echo "Existing bump PR for $branch updated to $SHA."
           else
-            gh pr create --base main --head "$branch" \
-              --title "Bump $DEP pin to $short" \
-              --body "Cascade from $DEP@$short. Auto-merges when the gate is green." \
-              --auto --merge \
-            || gh pr create --base main --head "$branch" \
-              --title "Bump $DEP pin to $short" \
-              --body "Cascade from $DEP@$short. Auto-merge is not enabled on this repository; merge when green."
+            if ! create_out=$(gh pr create --base main --head "$branch" --title "$title" --body "$body" 2>&1); then
+              printf '%s\n' "$create_out"
+              if ! printf '%s\n' "$create_out" | grep -q 'createPullRequest'; then
+                echo "::error::gh pr create failed."
+                exit 1
+              fi
+              echo "GraphQL createPullRequest failed; creating the pull request with POST /repos/${REPO}/pulls."
+              if ! rest_out=$(gh api --method POST "/repos/${REPO}/pulls" \
+                  -f title="$title" \
+                  -f head="$branch" \
+                  -f base="main" \
+                  -f body="$body" 2>&1); then
+                printf '%s\n' "$rest_out"
+                echo "::error::Could not open the pull request. gufo-token can push (contents write) but needs Pull requests write, which this workflow cannot grant."
+                exit 1
+              fi
+              printf '%s\n' "$rest_out"
+            else
+              printf '%s\n' "$create_out"
+            fi
+          fi
+          # Leave the pull request open only when this repository does not allow
+          # auto-merge. A missing pull request, a permissions error, or a rejected
+          # merge method fails the step.
+          if merge_out=$(gh pr merge --auto --merge "$branch" 2>&1); then
+            printf '%s\n' "$merge_out"
+          elif printf '%s\n' "$merge_out" | grep -Eiq 'auto[- ]?merge is not allowed'; then
+            printf '%s\n' "$merge_out"
+            echo "Auto-merge is not enabled on this repository; leaving the pull request open."
+          else
+            printf '%s\n' "$merge_out"
+            echo "::error::Could not enable auto-merge for $branch."
+            exit 1
           fi
