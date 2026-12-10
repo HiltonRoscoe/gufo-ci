@@ -11,7 +11,7 @@ on:
         description: gufo-viz commit to build
         required: false
         type: string
-        default: e513386381aa7a6e761cb768ddf425cdbeee83b7
+        default: 94a4f3de512b5601860390028c779053d3ae4a59
       private-only:
         description: Deploy only when the Pages site is already private
         required: false
@@ -79,6 +79,7 @@ jobs:
           node viz/dist/cli.js render \
             --config ci/viz.json \
             --input-root ontology \
+            --omit-source-text \
             --format html \
             -o site/index.html
           if [ -f site/index.html ]; then

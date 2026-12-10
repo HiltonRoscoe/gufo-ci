@@ -25,7 +25,7 @@ Required check name on `main` is `gate / gate` (caller job id + this repo's job 
 
 ## Diagram pages
 
-`pages.yml` runs only from a caller. It checks out the ontology commit, and when `ci/viz.json` is present it builds the pinned `gufo-viz` commit and renders one self-contained `index.html`. If that command exits 0 and leaves `site/index.html` unwritten, the job stays green and uploads nothing, the same as a missing `ci/viz.json`. The file lists T-box modules. Coverage, clauses, glossaries, and A-boxes stay out of that file. There is no `--strict`: mapping warnings are the limitations panel.
+`pages.yml` runs only from a caller. It checks out the ontology commit, and when `ci/viz.json` is present it builds the pinned `gufo-viz` commit and renders one self-contained `index.html`. The render passes `--omit-source-text`, so the uploaded page can show a clause number, a source digest, and a canonical URL, and it does not embed the located section. If that command exits 0 and leaves `site/index.html` unwritten, the job stays green and uploads nothing, the same as a missing `ci/viz.json`. The file lists T-box modules. Coverage, clauses, glossaries, and A-boxes stay out of that file. There is no `--strict`: mapping warnings are the limitations panel.
 
 Deployment is separate from rendering, and it runs only when `site/index.html` was written. The job asks the Pages API about this repository. No site, or no permission to read one: the run stays green and keeps the HTML as the `gufo-viz-site` artifact. A site that answers HTTP 200 receives `index.html`. This workflow does not create or enable a Pages site.
 
