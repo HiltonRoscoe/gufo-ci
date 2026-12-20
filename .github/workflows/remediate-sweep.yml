@@ -1,0 +1,112 @@
+name: remediate-sweep
+
+on:
+  workflow_dispatch:
+    inputs:
+      dep:
+        description: Upstream repository to sweep dependents for (e.g. gufo-harness or gufo-markup)
+        required: true
+        type: string
+        default: gufo-harness
+      sha:
+        description: Upstream commit SHA (leave blank to resolve default branch HEAD)
+        required: false
+        type: string
+        default: ''
+      repos:
+        description: Optional comma-separated subset of dependent repos (overrides wave_size/offset)
+        required: false
+        type: string
+        default: ''
+      wave_size:
+        description: Maximum number of dependents to dispatch in this wave
+        required: false
+        type: number
+        default: 10
+      offset:
+        description: Zero-based start offset in the sorted dependent list
+        required: false
+        type: number
+        default: 0
+      dry_run:
+        description: Preview the target wave without dispatching repository_dispatch events
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Dispatch controlled dep-updated wave
+        env:
+          GUFO_TOKEN: ${{ secrets.GUFO_TOKEN }}
+          DEP: ${{ inputs.dep }}
+          SHA_INPUT: ${{ inputs.sha }}
+          REPOS_INPUT: ${{ inputs.repos }}
+          WAVE_SIZE: ${{ inputs.wave_size }}
+          OFFSET: ${{ inputs.offset }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GUFO_TOKEN" ]; then
+            echo "::error::GUFO_TOKEN secret is required."
+            exit 1
+          fi
+
+          if [ -n "$SHA_INPUT" ]; then
+            sha="$SHA_INPUT"
+          else
+            sha=$(curl -sf \
+              -H "Authorization: Bearer $GUFO_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/HiltonRoscoe/${DEP}/commits/main" | jq -r '.sha')
+          fi
+          echo "Resolved ${DEP} SHA: ${sha}"
+
+          targets=$(node -e '
+            const fs = require("fs");
+            const dep = process.env.DEP;
+            const explicit = (process.env.REPOS_INPUT || "").split(",").map(s => s.trim()).filter(Boolean);
+            const map = {};
+            for (const m of fs.readFileSync("deps.yaml", "utf8").matchAll(/^([A-Za-z0-9.\-]+):\s*\[([^\]]*)\]/gm)) {
+              map[m[1]] = m[2].split(",").map(s => s.trim()).filter(Boolean);
+            }
+            const all = map[dep] ?? [];
+            let chosen;
+            if (explicit.length > 0) {
+              chosen = explicit;
+            } else {
+              const offset = Math.max(0, Number(process.env.OFFSET || 0));
+              const size = Math.max(1, Number(process.env.WAVE_SIZE || 10));
+              chosen = all.slice(offset, offset + size);
+            }
+            console.log(chosen.join(" "));
+          ')
+
+          if [ -z "$targets" ]; then
+            echo "No target dependents matched."
+            exit 0
+          fi
+
+          echo "### Sweep Wave for \`${DEP}@${sha:0:10}\` (dry_run=${DRY_RUN})" >> "$GITHUB_STEP_SUMMARY"
+          for repo in $targets; do
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "[DRY RUN] Would dispatch dep-updated (${DEP}@${sha}) to HiltonRoscoe/${repo}"
+              echo "- [dry-run] \`HiltonRoscoe/${repo}\`" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Dispatching dep-updated (${DEP}@${sha}) to HiltonRoscoe/${repo}"
+              curl -sf -X POST \
+                -H "Authorization: Bearer $GUFO_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/HiltonRoscoe/${repo}/dispatches" \
+                -d "{\"event_type\":\"dep-updated\",\"client_payload\":{\"repo\":\"$DEP\",\"sha\":\"$sha\"}}"
+              echo "- dispatched \`HiltonRoscoe/${repo}\`" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done

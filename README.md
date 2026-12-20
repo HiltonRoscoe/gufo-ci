@@ -6,7 +6,9 @@ Shared CI/CD for the `gufo-*` ontology family: six reusable workflows that every
 
 - **The gate is the repository's own `./mvnw test`.** CI never re-implements it (zero drift between local and CI).
 - **Pins** Each repository's `ci/upstream.lock` names every upstream: `gufo-coverage` and `gufo-harness` are Maven-installed from the pinned ref; every other pinned repo is checked out and bridged into the sibling position. Refs are tags or SHAs.
-- **Cascades.** A green merge to `main` in an upstream repository dispatches `dep-updated` to its direct dependents (deps.yaml). A dependent bumps its pin and opens an auto-merge PR. Red gate: the bump PR stays open with a failing check — the diff is held ready. Transitivity composes through the merges themselves.
+- **Cascades & skill sync.** A green merge to `main` in an upstream repository dispatches `dep-updated` to its direct dependents (`deps.yaml`).
+  - **SHA-pinned dependents:** `cascade.yml` bumps `ci/upstream.lock`, syncs canonical `skills/` from `HiltonRoscoe/gufo-spec-archetype`, and opens an auto-merge PR (`dep-bump/<dep>-<short>`). If `gate / gate` fails, `gate.yml` labels the PR `gate-red` + `agent-remediate` and posts an idempotent structured failure report (and removes those labels once green).
+  - **Floating-branch (`main`) dependents:** `cascade.yml` preserves the floating ref in `ci/upstream.lock` and runs the gate directly against `<dep>@<sha>`. Green runs exit silently with zero PR noise; red runs sync canonical `skills/` onto `remediate/<dep>-<short>` and open a labeled `gate-red` + `agent-remediate` PR (or Issue if `skills/` is already current) carrying the structured failure report.
 - **Releases only from green gates.** A merge to `main` runs the full gate on that commit. When the gate is green and the tree has `ontology/**/*.ttl`, the workflow pushes one lightweight tag `vYYYY.MM.DD.N` (the merge commit's UTC committer date, `N` a same-day counter) and publishes `ontology.zip` (Turtle, RDF/XML from Apache Jena riot 4.10.0, and an OASIS XML catalog). A repository with no Turtle ontology succeeds and publishes nothing. A red gate does not tag. The same job copies each `https://hiltonroscoe.com/ns/` ontology into `HiltonRoscoe/CommonDataFormats`, the GitHub Pages site for hiltonroscoe.com: that release's RDF/XML at the version IRI path, the current RDF/XML of the primary ontology at the sibling `.rdf` file Pages serves as `application/rdf+xml`, and a short `index.html` for that primary ontology. A non-empty fragment is a path segment of the version IRI, so `#alignment` is `<document>/YYYY-MM-DD/alignment` and a bare `#` stays `<document>/YYYY-MM-DD`. A pinned import in the catalog uses that pin's version IRI. Imported ontologies are not copied into the zip. Callers use `@main`. A full SHA on a uses line is an explicit freeze, and that line says why. The `v1` tag stays at `ee7df29711e9174eec378369aa680bbc3cfafdea` and is not the floating ref.
 - **Copyright policy per repository** (`ci/policy.properties`): `iso` — no PDFs may be committed (PDF guard enforced in the gate), quotes stripped at publication; `w3c` — PDFs allowed in `references/`, guard off; `original` — no source text; `none`.
 
@@ -14,9 +16,10 @@ Shared CI/CD for the `gufo-*` ontology family: six reusable workflows that every
 
 | Workflow | Called from | Purpose |
 |---|---|---|
-| gate.yml | every repo's `.github/workflows/gate.yml` | fetch pinned upstreams, bridge siblings, install coverage + harness, `./mvnw test`, PDF guard, coverage summary |
+| gate.yml | every repo's `.github/workflows/gate.yml` | fetch upstreams, bridge siblings, install coverage + harness, `./mvnw test`, structured failure report + `gate-red`/`agent-remediate` PR labeling, PDF guard, coverage summary |
 | notify.yml | the gate caller's `notify` job (main pushes only) | dispatch `dep-updated` to direct dependents |
-| cascade.yml | every repo's `.github/workflows/cascade.yml` (repository_dispatch) | bump the pin, open an auto-merge PR |
+| cascade.yml | every repo's `.github/workflows/cascade.yml` (repository_dispatch) | dual-mode cascade (bump SHA + sync skills PR, or test floating `main` + remediate on red) |
+| remediate-sweep.yml | manual `workflow_dispatch` on `gufo-ci` | wave-controlled org-wide `dep-updated` dispatch with `dry_run`, `wave_size`, `offset`, and `repos` filter |
 | release.yml | every repo's `.github/workflows/release.yml` (push to main) | gate the merge, then tag `vYYYY.MM.DD.N`, publish `ontology.zip`, and copy RDF/XML to hiltonroscoe.com |
 | eventb.yml | a repo that opts in, from `.github/workflows/eventb.yml` and from the release caller’s `rodin-save` job | prove with Rodin; attach the save to the CalVer release only when that job sets `attach` |
 | pages.yml | every repo's `.github/workflows/pages.yml` (after the gate job succeeds on the default branch) | render `ci/viz.json` with pinned gufo-viz and deploy the HTML when a Pages site already exists |
@@ -39,6 +42,9 @@ Deployment is separate from rendering, and it runs only when `site/index.html` w
 
 Every family repository has `ci/sync-deps.ps1`: it clones missing siblings at their pins and reports drift between sibling checkouts and the pins. `-Force` updates siblings to the pins. `.\ci\gate.ps1` remains the local gate — identical to what CI runs.
 
-## Lint
+## Sync & lint
 
-`node scripts/lint-deps.mjs` checks deps.yaml for cycles and cross-checks it against sibling `ci/upstream.lock` files.
+- `node scripts/sync-deps.mjs` regenerates `deps.yaml` from every non-archived `HiltonRoscoe/gufo-*` repository's `ci/upstream.lock` and verifies acyclicity.
+- `node scripts/lint-deps.mjs` checks `deps.yaml` for cycles and cross-checks it against local sibling `ci/upstream.lock` files.
+- `node scripts/sync-skills.mjs --target skills --ref main` syncs canonical skills from `HiltonRoscoe/gufo-spec-archetype`.
+- `node scripts/format-gate-failure.mjs <gate-output.log>` extracts an agent-ready remediation report from a failing Maven gate run.

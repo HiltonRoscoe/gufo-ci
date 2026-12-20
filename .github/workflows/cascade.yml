@@ -4,22 +4,32 @@ on:
   workflow_call:
     inputs:
       dep:
-        description: Upstream repository name that changed (e.g. gufo-sgml)
+        description: Upstream repository name that changed (e.g. gufo-harness)
         required: true
         type: string
       sha:
         description: The merged commit SHA of the upstream change
         required: true
         type: string
+      sync-skills:
+        description: Sync canonical skills/ from gufo-spec-archetype onto cascade/remediation branches
+        required: false
+        type: boolean
+        default: true
+      archetype-ref:
+        description: Ref of HiltonRoscoe/gufo-spec-archetype to sync canonical skills from
+        required: false
+        type: string
+        default: main
     secrets:
       gufo-token:
-        description: PAT with contents write and pull-request write access
+        description: PAT with contents write, issues write, and pull-request write access
         required: true
 
 jobs:
   bump:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -27,43 +37,198 @@ jobs:
         with:
           token: ${{ secrets.gufo-token }}
 
-      - name: Bump pin and open auto-merge PR
+      - name: Detect lock mode for upstream dependency
+        id: lock
+        env:
+          DEP: ${{ inputs.dep }}
+        run: |
+          set -euo pipefail
+          if [ ! -f ci/upstream.lock ] || ! grep -q "^${DEP}=" ci/upstream.lock; then
+            echo "::error::${DEP} is not pinned in ci/upstream.lock; nothing to cascade."
+            exit 1
+          fi
+          current=$(grep -E "^${DEP}=" ci/upstream.lock | head -n1 | cut -d= -f2- | tr -d '\r' | sed 's/[[:space:]]*$//')
+          echo "current=${current}" >> "$GITHUB_OUTPUT"
+          if [ "$current" = "main" ] || [ "$current" = "master" ]; then
+            echo "mode=floating" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=pinned" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ------------------------------------------------------------------
+      # Mode 1: SHA/tag-pinned repository -> bump lock + sync skills + PR
+      # ------------------------------------------------------------------
+      - name: Bump pin, sync canonical skills, and open auto-merge PR
+        if: steps.lock.outputs.mode == 'pinned'
         env:
           GUFO_TOKEN: ${{ secrets.gufo-token }}
+          GH_TOKEN: ${{ secrets.gufo-token }}
           DEP: ${{ inputs.dep }}
           SHA: ${{ inputs.sha }}
+          SYNC_SKILLS: ${{ inputs.sync-skills }}
+          ARCHETYPE_REF: ${{ inputs.archetype-ref }}
           WF_REPO: ${{ job.workflow_repository }}
           WF_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
-          if [ ! -f ci/upstream.lock ] || ! grep -q "^$DEP=" ci/upstream.lock; then
-            echo "::error::$DEP is not pinned in ci/upstream.lock; nothing to cascade."
-            exit 1
-          fi
           curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
             "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/bump-lock.mjs" -o bump-lock.mjs
           node bump-lock.mjs ci/upstream.lock "$DEP" "$SHA"
+          rm -f bump-lock.mjs
+
+          if [ "$SYNC_SKILLS" = "true" ] && [ -d skills ]; then
+            curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
+              "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/sync-skills.mjs" -o sync-skills.mjs
+            node sync-skills.mjs --target skills --ref "$ARCHETYPE_REF"
+            rm -f sync-skills.mjs
+          fi
+
           short=$(printf '%s' "$SHA" | cut -c1-10)
           branch="dep-bump/$DEP-$short"
           git config user.name "gufo-ci cascade"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -q -B "$branch"
           git add ci/upstream.lock
+          if [ -d skills ]; then
+            git add skills
+          fi
           if git diff --cached --quiet; then
-            echo "Pin for $DEP is already at $SHA; nothing to bump."
+            echo "Pin for $DEP is already at $SHA and skills are current; nothing to bump."
             exit 0
           fi
           git commit -q -m "Bump $DEP pin to $SHA (cascade)"
           git push -q -f origin "$branch"
-          export GH_TOKEN="$GUFO_TOKEN"
           if [ "$(gh pr list --head "$branch" --state open --json number -q 'length')" -gt 0 ]; then
             echo "Existing bump PR for $branch updated to $SHA."
           else
             gh pr create --base main --head "$branch" \
               --title "Bump $DEP pin to $short" \
-              --body "Cascade from $DEP@$short. Auto-merges when the gate is green." \
+              --body "Cascade from $DEP@$short (canonical \`skills/\` synced from \`gufo-spec-archetype@$ARCHETYPE_REF\`). Auto-merges when \`gate / gate\` is green; if red, \`gate.yml\` labels this PR \`gate-red\` + \`agent-remediate\` with the structured failure report." \
               --auto --merge \
             || gh pr create --base main --head "$branch" \
               --title "Bump $DEP pin to $short" \
-              --body "Cascade from $DEP@$short. Auto-merge is not enabled on this repository; merge when green."
+              --body "Cascade from $DEP@$short (canonical \`skills/\` synced from \`gufo-spec-archetype@$ARCHETYPE_REF\`). Auto-merge is not enabled on this repository; merge when green."
           fi
+
+      # ------------------------------------------------------------------
+      # Mode 2: Floating branch (main/master) -> test gate; remediate only if red
+      # ------------------------------------------------------------------
+      - uses: actions/setup-java@v4
+        if: steps.lock.outputs.mode == 'floating'
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Run gate against updated upstream (floating lock)
+        if: steps.lock.outputs.mode == 'floating'
+        id: floating-gate
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+          DEP: ${{ inputs.dep }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$GUFO_TOKEN" | base64 -w0)"
+          while IFS='=' read -r name ref || [ -n "$name" ]; do
+            name=$(printf '%s' "$name" | tr -d '\r' | sed -e 's/[[:space:]]*$//')
+            ref=$(printf '%s' "$ref" | tr -d '\r' | sed -e 's/[[:space:]]*$//')
+            case "$name" in ''|'#'*) continue ;; esac
+            if [ "$name" = "$DEP" ]; then
+              ref="$SHA"
+            fi
+            dir="upstream/$name"
+            rm -rf "$dir"
+            git init -q "$dir"
+            git -C "$dir" -c "http.https://github.com/.extraheader=$auth" \
+              fetch -q --depth 1 "https://github.com/HiltonRoscoe/$name.git" "$ref"
+            git -C "$dir" checkout -q FETCH_HEAD
+            if [ "$name" != "gufo-coverage" ] && [ "$name" != "gufo-harness" ]; then
+              ln -sfn "$GITHUB_WORKSPACE/$dir" "$GITHUB_WORKSPACE/../$name"
+            fi
+          done < ci/upstream.lock
+
+          if [ -f upstream/gufo-coverage/pom.xml ]; then
+            sh ./mvnw -q -B -ntp -f upstream/gufo-coverage/pom.xml -DskipTests install
+          fi
+          if [ -f upstream/gufo-harness/pom.xml ]; then
+            sh ./mvnw -q -B -ntp -f upstream/gufo-harness/pom.xml -DskipTests install
+          fi
+
+          set +e
+          set -o pipefail
+          sh ./mvnw -B -ntp test 2>&1 | tee gate-output.log
+          rc=$?
+          set -e
+          rm -rf upstream
+          if [ "$rc" -eq 0 ]; then
+            echo "status=pass" >> "$GITHUB_OUTPUT"
+            echo "Gate passed against $DEP@$SHA; keeping floating lock."
+          else
+            echo "status=fail" >> "$GITHUB_OUTPUT"
+            echo "Gate FAILED against $DEP@$SHA; opening remediation hook."
+          fi
+
+      - name: Open remediation PR or Issue on floating-lock red gate
+        if: steps.lock.outputs.mode == 'floating' && steps.floating-gate.outputs.status == 'fail'
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+          GH_TOKEN: ${{ secrets.gufo-token }}
+          DEP: ${{ inputs.dep }}
+          SHA: ${{ inputs.sha }}
+          SYNC_SKILLS: ${{ inputs.sync-skills }}
+          ARCHETYPE_REF: ${{ inputs.archetype-ref }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
+            "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/format-gate-failure.mjs" -o format-gate-failure.mjs
+          node format-gate-failure.mjs gate-output.log --dep "$DEP" --sha "$SHA" --run-url "$RUN_URL" > remediation-body.md
+          rm -f format-gate-failure.mjs gate-output.log
+
+          gh label create "gate-red" --color "d73a4a" --description "Validation gate failing after upstream change" --force >/dev/null
+          gh label create "agent-remediate" --color "5319e7" --description "Ready for agent remediation with synced canonical skills" --force >/dev/null
+
+          short=$(printf '%s' "$SHA" | cut -c1-10)
+          branch="remediate/$DEP-$short"
+
+          if [ "$SYNC_SKILLS" = "true" ] && [ -d skills ]; then
+            curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
+              "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/sync-skills.mjs" -o sync-skills.mjs
+            node sync-skills.mjs --target skills --ref "$ARCHETYPE_REF"
+            rm -f sync-skills.mjs
+          fi
+
+          git config user.name "gufo-ci cascade"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -B "$branch"
+          if [ -d skills ]; then
+            git add skills
+          fi
+
+          if ! git diff --cached --quiet; then
+            git commit -q -m "Sync canonical skills for $DEP@$short remediation"
+            git push -q -f origin "$branch"
+            existing=$(gh pr list --head "$branch" --state open --json number -q '.[0].number // ""')
+            if [ -n "$existing" ]; then
+              gh pr edit "$existing" --add-label "gate-red,agent-remediate" --body-file remediation-body.md
+            else
+              gh pr create --base main --head "$branch" \
+                --title "Remediate red gate after $DEP@$short" \
+                --label "gate-red,agent-remediate" \
+                --body-file remediation-body.md
+            fi
+          else
+            existing_issue=$(gh issue list --label "gate-red" --state open --search "in:title $DEP@$short" --json number -q '.[0].number // ""')
+            if [ -n "$existing_issue" ]; then
+              gh issue edit "$existing_issue" --add-label "gate-red,agent-remediate" --body-file remediation-body.md
+            else
+              gh issue create \
+                --title "Gate red after $DEP@$short" \
+                --label "gate-red,agent-remediate" \
+                --body-file remediation-body.md
+            fi
+          fi
+          rm -f remediation-body.md

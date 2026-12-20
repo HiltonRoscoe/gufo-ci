@@ -4,7 +4,7 @@ on:
   workflow_call:
     secrets:
       gufo-token:
-        description: PAT with read access to the HiltonRoscoe gufo-* repositories
+        description: PAT with read access to the HiltonRoscoe gufo-* repositories (and PR/issue write for red-gate labeling)
         required: true
 
 jobs:
@@ -68,7 +68,67 @@ jobs:
           fi
 
       - name: Gate (this repository's own mvnw test)
-        run: sh ./mvnw -B -ntp test
+        id: mvn-gate
+        run: |
+          set -euo pipefail
+          sh ./mvnw -B -ntp test 2>&1 | tee gate-output.log
+
+      - name: Upload gate failure log
+        if: failure() && hashFiles('gate-output.log') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-failure-log
+          path: gate-output.log
+          retention-days: 14
+
+      - name: Publish structured failure report and label red cascade PR
+        if: failure() && hashFiles('gate-output.log') != ''
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+          GH_TOKEN: ${{ secrets.gufo-token }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WF_REPO" ] || [ -z "$WF_SHA" ]; then
+            exit 0
+          fi
+          curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
+            "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/format-gate-failure.mjs" -o format-gate-failure.mjs
+          node format-gate-failure.mjs gate-output.log --run-url "$RUN_URL" > gate-failure-summary.md
+          cat gate-failure-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
+            case "$HEAD_REF" in
+              dep-bump/*|remediate/*)
+                gh label create "gate-red" --color "d73a4a" --description "Validation gate failing after upstream change" --force >/dev/null || true
+                gh label create "agent-remediate" --color "5319e7" --description "Ready for agent remediation with synced canonical skills" --force >/dev/null || true
+                gh pr edit "$PR_NUMBER" --add-label "gate-red,agent-remediate" || true
+                existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                  --jq 'first(.[] | select(.body | contains("<!-- gufo-ci-gate-red -->")) | .id) // ""' || true)
+                if [ -n "$existing" ]; then
+                  gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -F body=@gate-failure-summary.md >/dev/null || true
+                else
+                  gh pr comment "$PR_NUMBER" --body-file gate-failure-summary.md || true
+                fi
+                ;;
+            esac
+          fi
+
+      - name: Clear red-gate labels when PR recovers
+        if: success() && github.event_name == 'pull_request' && (startsWith(github.head_ref, 'dep-bump/') || startsWith(github.head_ref, 'remediate/'))
+        env:
+          GH_TOKEN: ${{ secrets.gufo-token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PR_NUMBER" ]; then
+            gh pr edit "$PR_NUMBER" --remove-label "gate-red,agent-remediate" >/dev/null 2>&1 || true
+          fi
 
       - name: PDF guard (ISO copyright policy)
         run: |
