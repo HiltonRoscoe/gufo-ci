@@ -76,7 +76,7 @@ jobs:
           node bump-lock.mjs ci/upstream.lock "$DEP" "$SHA"
           rm -f bump-lock.mjs
 
-          if [ "$SYNC_SKILLS" = "true" ] && [ -d skills ]; then
+          if [ "$SYNC_SKILLS" = "true" ]; then
             curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
               "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/sync-skills.mjs" -o sync-skills.mjs
             node sync-skills.mjs --target skills --ref "$ARCHETYPE_REF"
