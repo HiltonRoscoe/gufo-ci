@@ -44,7 +44,8 @@ Every family repository has `ci/sync-deps.ps1`: it clones missing siblings at th
 
 ## Sync & lint
 
-- `node scripts/sync-deps.mjs` regenerates `deps.yaml` from every non-archived `HiltonRoscoe/gufo-*` repository's `ci/upstream.lock` and verifies acyclicity.
+- `pwsh -NoProfile -File scripts/sync-deps.ps1` regenerates `deps.yaml` from every non-archived `HiltonRoscoe/gufo-*` repository's `ci/upstream.lock` and verifies acyclicity.
+- `pwsh -NoProfile -File scripts/sync-skills.ps1 -Target skills -Ref main` syncs canonical skills from `HiltonRoscoe/gufo-spec-archetype`.
+- `pwsh -NoProfile -File scripts/format-gate-failure.ps1 -LogPath <gate-output.log>` extracts an agent-ready remediation report from a failing Maven gate run.
+- `pwsh -NoProfile -File scripts/bump-lock.ps1 -LockPath ci/upstream.lock -Dependency <dep> -Ref <sha>` updates one pin in `ci/upstream.lock`.
 - `node scripts/lint-deps.mjs` checks `deps.yaml` for cycles and cross-checks it against local sibling `ci/upstream.lock` files.
-- `node scripts/sync-skills.mjs --target skills --ref main` syncs canonical skills from `HiltonRoscoe/gufo-spec-archetype`.
-- `node scripts/format-gate-failure.mjs <gate-output.log>` extracts an agent-ready remediation report from a failing Maven gate run.

@@ -2,6 +2,17 @@ name: gufo-gate
 
 on:
   workflow_call:
+    inputs:
+      ci-repo:
+        description: Repository providing gufo-ci helper scripts
+        required: false
+        type: string
+        default: HiltonRoscoe/gufo-ci
+      ci-ref:
+        description: Git ref of ci-repo to download helper scripts from
+        required: false
+        type: string
+        default: main
     secrets:
       gufo-token:
         description: PAT with read access to the HiltonRoscoe gufo-* repositories (and PR/issue write for red-gate labeling)
@@ -17,37 +28,54 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Fetch pinned upstreams and bridge sibling paths
+        shell: pwsh
         env:
           GUFO_TOKEN: ${{ secrets.gufo-token }}
         run: |
-          set -euo pipefail
-          if [ ! -f ci/upstream.lock ]; then
-            echo "No ci/upstream.lock; gating this repository standalone."
-            exit 0
-          fi
-          auth="Authorization: Basic $(printf 'x-access-token:%s' "$GUFO_TOKEN" | base64 -w0)"
-          while IFS='=' read -r name ref || [ -n "$name" ]; do
-            name=$(printf '%s' "$name" | tr -d '\r' | sed -e 's/[[:space:]]*$//')
-            ref=$(printf '%s' "$ref" | tr -d '\r' | sed -e 's/[[:space:]]*$//')
-            case "$name" in ''|'#'*) continue ;; esac
-            if [ -z "$ref" ]; then echo "::error::empty pin for $name"; exit 1; fi
-            dir="upstream/$name"
-            rm -rf "$dir"
-            git init -q "$dir"
-            git -C "$dir" -c "http.https://github.com/.extraheader=$auth" \
-              fetch -q --depth 1 "https://github.com/HiltonRoscoe/$name.git" "$ref"
-            git -C "$dir" checkout -q FETCH_HEAD
-            if [ "$name" != "gufo-coverage" ] && [ "$name" != "gufo-harness" ]; then
-              # actions/checkout cannot place repositories outside $GITHUB_WORKSPACE,
-              # but the gate tests resolve siblings via PROJECT_ROOT/../gufo-<name>.
-              # The runner layout /home/runner/work/<repo>/<repo> mirrors local
-              # development, so a symlink bridge restores the sibling convention.
-              ln -sfn "$GITHUB_WORKSPACE/$dir" "$GITHUB_WORKSPACE/../$name"
-              echo "Bridged sibling ../$name at $ref"
-            else
-              echo "Staged Maven upstream $name at $ref"
-            fi
-          done < ci/upstream.lock
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          if (-not (Test-Path -LiteralPath 'ci/upstream.lock' -PathType Leaf)) {
+              Write-Host 'No ci/upstream.lock; gating this repository standalone.'
+              exit 0
+          }
+          $pair = "x-access-token:$($env:GUFO_TOKEN)"
+          $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair))
+          $authHeader = "Authorization: Basic $basic"
+
+          foreach ($raw in (Get-Content -LiteralPath 'ci/upstream.lock')) {
+              $line = $raw.Trim()
+              if (-not $line -or $line.StartsWith('#')) { continue }
+              $parts = $line -split '=', 2
+              if ($parts.Count -ne 2) { continue }
+              $name = $parts[0].Trim()
+              $ref = $parts[1].Trim()
+              if (-not $ref) {
+                  Write-Host "::error::empty pin for $name"
+                  exit 1
+              }
+              $dir = Join-Path $env:GITHUB_WORKSPACE "upstream/$name"
+              if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+              New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+              & git init -q $dir
+              if ($LASTEXITCODE -ne 0) { throw "git init failed for $name" }
+              & git -C $dir -c "http.https://github.com/.extraheader=$authHeader" fetch -q --depth 1 "https://github.com/HiltonRoscoe/$name.git" $ref
+              if ($LASTEXITCODE -ne 0) { throw "git fetch failed for $name@$ref" }
+              & git -C $dir checkout -q FETCH_HEAD
+              if ($LASTEXITCODE -ne 0) { throw "git checkout failed for $name@$ref" }
+
+              if ($name -ne 'gufo-coverage' -and $name -ne 'gufo-harness') {
+                  # actions/checkout cannot place repositories outside $GITHUB_WORKSPACE,
+                  # but the gate tests resolve siblings via PROJECT_ROOT/../gufo-<name>.
+                  $sibling = Join-Path (Split-Path -Parent $env:GITHUB_WORKSPACE) $name
+                  if (Test-Path -LiteralPath $sibling) { Remove-Item -LiteralPath $sibling -Recurse -Force }
+                  New-Item -ItemType SymbolicLink -Path $sibling -Target $dir | Out-Null
+                  Write-Host "Bridged sibling ../$name at $ref"
+              } else {
+                  Write-Host "Staged Maven upstream $name at $ref"
+              }
+          }
 
       - uses: actions/setup-java@v4
         with:
@@ -56,122 +84,174 @@ jobs:
           cache: maven
 
       - name: Install pinned Maven upstreams (coverage, then harness)
+        shell: pwsh
         run: |
-          set -euo pipefail
-          # sh ./mvnw: the wrapper runs without depending on the exec bit
-          # (repositories are authored on Windows).
-          if [ -f upstream/gufo-coverage/pom.xml ]; then
-            sh ./mvnw -q -B -ntp -f upstream/gufo-coverage/pom.xml -DskipTests install
-          fi
-          if [ -f upstream/gufo-harness/pom.xml ]; then
-            sh ./mvnw -q -B -ntp -f upstream/gufo-harness/pom.xml -DskipTests install
-          fi
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $logFile = Join-Path $env:RUNNER_TEMP 'gate-output.log'
+          foreach ($pom in @('upstream/gufo-coverage/pom.xml', 'upstream/gufo-harness/pom.xml')) {
+              if (Test-Path -LiteralPath $pom -PathType Leaf) {
+                  $out = & sh ./mvnw -q -B -ntp -f $pom -DskipTests install 2>&1
+                  $rc = $LASTEXITCODE
+                  foreach ($l in @($out)) {
+                      Write-Host "$l"
+                      Add-Content -Path $logFile -Value "$l"
+                  }
+                  if ($rc -ne 0) {
+                      Add-Content -Path $logFile -Value "::error::Maven install failed for $pom (exit $rc)"
+                      exit $rc
+                  }
+              }
+          }
 
       - name: Gate (this repository's own mvnw test)
         id: mvn-gate
+        shell: pwsh
         run: |
-          set -euo pipefail
-          sh ./mvnw -B -ntp test 2>&1 | tee gate-output.log
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Continue'
 
+          $logFile = Join-Path $env:RUNNER_TEMP 'gate-output.log'
+          & sh ./mvnw -B -ntp test 2>&1 | Tee-Object -FilePath $logFile -Append
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) {
+              exit $rc
+          }
+
+      - name: PDF guard (ISO copyright policy)
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          if (-not (Test-Path -LiteralPath 'ci/policy.properties' -PathType Leaf)) { exit 0 }
+          $match = Select-String -LiteralPath 'ci/policy.properties' -Pattern '^copyright-policy=(.+)$' | Select-Object -First 1
+          $policy = if ($match) { $match.Matches[0].Groups[1].Value.Trim() } else { '' }
+          if ($policy -ne 'iso') {
+              Write-Host "copyright-policy=$policy; PDF guard off."
+              exit 0
+          }
+          $pdfs = @(& git ls-files '*.pdf' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($pdfs.Count -gt 0) {
+              $msg = "::error::PDFs are committed; the iso policy forbids them: $($pdfs -join ', ')"
+              Write-Host $msg
+              Add-Content -Path (Join-Path $env:RUNNER_TEMP 'gate-output.log') -Value $msg
+              exit 1
+          }
+          Write-Host 'PDF guard passed: no PDFs committed.'
+
+      - name: Coverage summary
+        shell: pwsh
+        env:
+          GUFO_TOKEN: ${{ secrets.gufo-token }}
+          CI_REPO: ${{ inputs.ci-repo }}
+          CI_REF: ${{ inputs.ci-ref }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          if (-not (Test-Path -LiteralPath 'ontology/coverage.ttl' -PathType Leaf)) {
+              Write-Host 'No ontology/coverage.ttl; skipping coverage summary.'
+              exit 0
+          }
+          $ciRepo = if ($env:CI_REPO) { $env:CI_REPO } else { 'HiltonRoscoe/gufo-ci' }
+          $ciRef = if ($env:CI_REF) { $env:CI_REF } else { 'main' }
+          $headers = @{
+              Authorization          = "Bearer $($env:GUFO_TOKEN)"
+              Accept                 = 'application/vnd.github.raw+json'
+              'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $covScript = Join-Path $env:RUNNER_TEMP 'coverage-summary.mjs'
+          Invoke-WebRequest -Uri "https://api.github.com/repos/$ciRepo/contents/scripts/coverage-summary.mjs?ref=$ciRef" -Headers $headers -OutFile $covScript
+          $summary = & node $covScript 'ontology/coverage.ttl'
+          if ($LASTEXITCODE -ne 0) {
+              $msg = "::error::coverage-summary failed with exit code $LASTEXITCODE"
+              Write-Host $msg
+              Add-Content -Path (Join-Path $env:RUNNER_TEMP 'gate-output.log') -Value $msg
+              exit $LASTEXITCODE
+          }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "## Clause coverage`n$($summary -join "`n")"
+
+      # ------------------------------------------------------------------
+      # Final reporting & PR remediation labels (runs AFTER all gate checks)
+      # ------------------------------------------------------------------
       - name: Upload gate failure log
-        if: failure() && hashFiles('gate-output.log') != ''
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: gate-failure-log
-          path: gate-output.log
+          path: ${{ runner.temp }}/gate-output.log
+          if-no-files-found: ignore
           retention-days: 14
 
       - name: Publish structured failure report and label red cascade PR
-        if: failure() && hashFiles('gate-output.log') != ''
+        if: failure()
+        shell: pwsh
         env:
           GUFO_TOKEN: ${{ secrets.gufo-token }}
           GH_TOKEN: ${{ secrets.gufo-token }}
-          WF_REPO: ${{ job.workflow_repository }}
-          WF_SHA: ${{ job.workflow_sha }}
+          CI_REPO: ${{ inputs.ci-repo }}
+          CI_REF: ${{ inputs.ci-ref }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          if [ -z "$WF_REPO" ] || [ -z "$WF_SHA" ]; then
-            exit 0
-          fi
-          curl -sf -H "Authorization: Bearer $GUFO_TOKEN" \
-            "https://raw.githubusercontent.com/$WF_REPO/$WF_SHA/scripts/format-gate-failure.mjs" -o format-gate-failure.mjs
-          node format-gate-failure.mjs gate-output.log --run-url "$RUN_URL" > gate-failure-summary.md
-          cat gate-failure-summary.md >> "$GITHUB_STEP_SUMMARY"
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
 
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
-            case "$HEAD_REF" in
-              dep-bump/*|remediate/*)
-                gh label create "gate-red" --color "d73a4a" --description "Validation gate failing after upstream change" --force >/dev/null || true
-                gh label create "agent-remediate" --color "5319e7" --description "Ready for agent remediation with synced canonical skills" --force >/dev/null || true
-                gh pr edit "$PR_NUMBER" --add-label "gate-red,agent-remediate" || true
-                existing=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-                  --jq 'first(.[][] | select(.body | contains("<!-- gufo-ci-gate-red -->")) | .id) // ""' || true)
-                if [ -n "$existing" ]; then
-                  gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -F body=@gate-failure-summary.md >/dev/null || true
-                else
-                  gh pr comment "$PR_NUMBER" --body-file gate-failure-summary.md || true
-                fi
-                ;;
-            esac
-          fi
+          $logFile = Join-Path $env:RUNNER_TEMP 'gate-output.log'
+          if (-not (Test-Path -LiteralPath $logFile -PathType Leaf)) {
+              Set-Content -Path $logFile -Value '::error::Gate failed before producing a log; see workflow run.'
+          }
+
+          $ciRepo = if ($env:CI_REPO) { $env:CI_REPO } else { 'HiltonRoscoe/gufo-ci' }
+          $ciRef = if ($env:CI_REF) { $env:CI_REF } else { 'main' }
+          $headers = @{
+              Authorization          = "Bearer $($env:GUFO_TOKEN)"
+              Accept                 = 'application/vnd.github.raw+json'
+              'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $formatScript = Join-Path $env:RUNNER_TEMP 'format-gate-failure.ps1'
+          Invoke-WebRequest -Uri "https://api.github.com/repos/$ciRepo/contents/scripts/format-gate-failure.ps1?ref=$ciRef" -Headers $headers -OutFile $formatScript
+
+          $summaryFile = Join-Path $env:RUNNER_TEMP 'gate-failure-summary.md'
+          $report = & pwsh -NoProfile -File $formatScript -LogPath $logFile -RunUrl $env:RUN_URL
+          if ($LASTEXITCODE -ne 0) { throw "format-gate-failure.ps1 failed with $LASTEXITCODE" }
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText($summaryFile, ($report -join "`n"), $utf8)
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($report -join "`n")
+
+          if ($env:EVENT_NAME -eq 'pull_request' -and -not [string]::IsNullOrWhiteSpace($env:PR_NUMBER)) {
+              if ($env:HEAD_REF.StartsWith('dep-bump/') -or $env:HEAD_REF.StartsWith('remediate/')) {
+                  & gh label create 'gate-red' --color 'd73a4a' --description 'Validation gate failing after upstream change' --force 2>$null | Out-Null
+                  & gh label create 'agent-remediate' --color '5319e7' --description 'Ready for agent remediation with synced canonical skills' --force 2>$null | Out-Null
+                  & gh pr edit $env:PR_NUMBER --add-label 'gate-red,agent-remediate' 2>$null | Out-Null
+
+                  # Paginate across ALL comment pages so the idempotent marker is never missed.
+                  $matchingIds = @(& gh api --paginate "repos/$($env:GITHUB_REPOSITORY)/issues/$($env:PR_NUMBER)/comments?per_page=100" `
+                      --jq '.[] | select((.body // "") | contains("<!-- gufo-ci-gate-red -->")) | .id' |
+                      Where-Object { -not [string]::IsNullOrWhiteSpace("$_") })
+                  $existingId = if ($LASTEXITCODE -eq 0 -and $matchingIds.Count -gt 0) { "$($matchingIds[0])".Trim() } else { '' }
+
+                  if ($existingId) {
+                      & gh api -X PATCH "repos/$($env:GITHUB_REPOSITORY)/issues/comments/$existingId" -F "body=@$summaryFile" | Out-Null
+                  } else {
+                      & gh pr comment $env:PR_NUMBER --body-file $summaryFile | Out-Null
+                  }
+              }
+          }
 
       - name: Clear red-gate labels when PR recovers
         if: success() && github.event_name == 'pull_request' && (startsWith(github.head_ref, 'dep-bump/') || startsWith(github.head_ref, 'remediate/'))
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.gufo-token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          set -euo pipefail
-          if [ -n "$PR_NUMBER" ]; then
-            gh pr edit "$PR_NUMBER" --remove-label "gate-red,agent-remediate" >/dev/null 2>&1 || true
-          fi
-
-      - name: PDF guard (ISO copyright policy)
-        run: |
-          set -euo pipefail
-          if [ ! -f ci/policy.properties ]; then exit 0; fi
-          policy=$(grep -E '^copyright-policy=' ci/policy.properties | head -n1 | cut -d= -f2- | tr -d '\r')
-          if [ "$policy" != "iso" ]; then
-            echo "copyright-policy=$policy; PDF guard off."
-            exit 0
-          fi
-          pdfs=$(git ls-files '*.pdf')
-          if [ -n "$pdfs" ]; then
-            echo "::error::PDFs are committed; the iso policy forbids them:"
-            echo "$pdfs"
-            exit 1
-          fi
-          echo "PDF guard passed: no PDFs committed."
-
-      - name: Coverage summary
-        env:
-          GUFO_TOKEN: ${{ secrets.gufo-token }}
-          WF_REPO: ${{ job.workflow_repository }}
-          WF_SHA: ${{ job.workflow_sha }}
-        run: |
-          set -euo pipefail
-          if [ ! -f ontology/coverage.ttl ]; then
-            echo "No ontology/coverage.ttl; skipping coverage summary."
-            exit 0
-          fi
-          if [ -z "$WF_REPO" ] || [ -z "$WF_SHA" ]; then
-            echo "job context unavailable; skipping coverage summary."
-            exit 0
-          fi
-          status=$(curl -sS -o coverage-summary.mjs -w "%{http_code}" \
-            -H "Authorization: Bearer $GUFO_TOKEN" \
-            -H "Accept: application/vnd.github.raw+json" \
-            -H "X-GitHub-Api-Version: 2026-03-10" \
-            "https://api.github.com/repos/${WF_REPO}/contents/scripts/coverage-summary.mjs?ref=${WF_SHA}")
-          if [ "$status" != "200" ]; then
-            echo "::error::coverage-summary.mjs download returned HTTP ${status}"
-            exit 1
-          fi
-          {
-            echo "## Clause coverage"
-            node coverage-summary.mjs ontology/coverage.ttl
-          } >> "$GITHUB_STEP_SUMMARY"
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Continue'
+          if (-not [string]::IsNullOrWhiteSpace($env:PR_NUMBER)) {
+              & gh pr edit $env:PR_NUMBER --remove-label 'gate-red,agent-remediate' 2>$null | Out-Null
+          }

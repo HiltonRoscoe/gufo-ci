@@ -1,6 +1,6 @@
 # gufo-* family dependency graph — direct dependents per repository.
 # Single source of truth for cascade fan-out (gufo-notify workflow).
-# Generated from each repository's root ci/upstream.lock via: node scripts/sync-deps.mjs
+# Generated from each repository's root ci/upstream.lock via: pwsh -NoProfile -File scripts/sync-deps.ps1
 # The archetype template lock is not a repository and is not included.
 # The graph must stay acyclic.
 # Verify with: node scripts/lint-deps.mjs
