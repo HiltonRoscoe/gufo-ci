@@ -108,8 +108,8 @@ jobs:
                 gh label create "gate-red" --color "d73a4a" --description "Validation gate failing after upstream change" --force >/dev/null || true
                 gh label create "agent-remediate" --color "5319e7" --description "Ready for agent remediation with synced canonical skills" --force >/dev/null || true
                 gh pr edit "$PR_NUMBER" --add-label "gate-red,agent-remediate" || true
-                existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-                  --jq 'first(.[] | select(.body | contains("<!-- gufo-ci-gate-red -->")) | .id) // ""' || true)
+                existing=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                  --jq 'first(.[][] | select(.body | contains("<!-- gufo-ci-gate-red -->")) | .id) // ""' || true)
                 if [ -n "$existing" ]; then
                   gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -F body=@gate-failure-summary.md >/dev/null || true
                 else
