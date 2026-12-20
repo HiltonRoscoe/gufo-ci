@@ -40,7 +40,7 @@ const headers = {
 
 async function fetchJson(url) {
   const res = await fetch(url, { headers });
-  if (res.status === 404) return null;
+  if (res.status === 404 && url.endsWith('/contents/ci/upstream.lock')) return null;
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} for ${url}: ${await res.text()}`);
   }
