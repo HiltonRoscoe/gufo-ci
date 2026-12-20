@@ -1,0 +1,122 @@
+name: remediate-sweep
+
+on:
+  workflow_dispatch:
+    inputs:
+      dep:
+        description: Upstream repository to sweep dependents for (e.g. gufo-harness or gufo-markup)
+        required: true
+        type: string
+        default: gufo-harness
+      sha:
+        description: Upstream commit SHA (leave blank to resolve default branch HEAD)
+        required: false
+        type: string
+        default: ''
+      repos:
+        description: Optional comma-separated subset of dependent repos (overrides wave_size/offset)
+        required: false
+        type: string
+        default: ''
+      wave_size:
+        description: Maximum number of dependents to dispatch in this wave
+        required: false
+        type: number
+        default: 10
+      offset:
+        description: Zero-based start offset in the sorted dependent list
+        required: false
+        type: number
+        default: 0
+      dry_run:
+        description: Preview the target wave without dispatching repository_dispatch events
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Dispatch controlled dep-updated wave
+        shell: pwsh
+        env:
+          GUFO_TOKEN: ${{ secrets.GUFO_TOKEN }}
+          DEP: ${{ inputs.dep }}
+          SHA_INPUT: ${{ inputs.sha }}
+          REPOS_INPUT: ${{ inputs.repos }}
+          WAVE_SIZE: ${{ inputs.wave_size }}
+          OFFSET: ${{ inputs.offset }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          if ([string]::IsNullOrWhiteSpace($env:GUFO_TOKEN)) {
+              throw 'GUFO_TOKEN secret is required.'
+          }
+
+          $headers = @{
+              Authorization          = "Bearer $($env:GUFO_TOKEN)"
+              Accept                 = 'application/vnd.github+json'
+              'X-GitHub-Api-Version' = '2022-11-28'
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace($env:SHA_INPUT)) {
+              $sha = $env:SHA_INPUT.Trim()
+          } else {
+              $commit = Invoke-RestMethod -Uri "https://api.github.com/repos/HiltonRoscoe/$($env:DEP)/commits/main" -Headers $headers -Method Get
+              $sha = [string] $commit.sha
+          }
+          $short = if ($sha.Length -ge 10) { $sha.Substring(0, 10) } else { $sha }
+          Write-Host "Resolved $($env:DEP) SHA: $sha"
+
+          $depsMap = @{}
+          foreach ($raw in (Get-Content -LiteralPath 'deps.yaml')) {
+              if ($raw -match '^([A-Za-z0-9.\-]+):\s*\[([^\]]*)\]') {
+                  $key = $Matches[1]
+                  $vals = @($Matches[2] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                  $depsMap[$key] = $vals
+              }
+          }
+
+          $explicit = @($env:REPOS_INPUT -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          if ($explicit.Count -gt 0) {
+              $targets = $explicit
+          } else {
+              $all = if ($depsMap.ContainsKey($env:DEP)) { @($depsMap[$env:DEP]) } else { @() }
+              $offset = [Math]::Max(0, [int] $env:OFFSET)
+              $size = [Math]::Max(1, [int] $env:WAVE_SIZE)
+              $targets = @($all | Select-Object -Skip $offset -First $size)
+          }
+
+          if ($targets.Count -eq 0) {
+              Write-Host 'No target dependents matched.'
+              exit 0
+          }
+
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Sweep Wave for ``$($env:DEP)@$short`` (dry_run=$($env:DRY_RUN))"
+          foreach ($repo in $targets) {
+              if ($env:DRY_RUN -eq 'true') {
+                  Write-Host "[DRY RUN] Would dispatch dep-updated ($($env:DEP)@$sha) to HiltonRoscoe/$repo"
+                  Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- [dry-run] ``HiltonRoscoe/$repo``"
+              } else {
+                  Write-Host "Dispatching dep-updated ($($env:DEP)@$sha) to HiltonRoscoe/$repo"
+                  $payload = @{
+                      event_type     = 'dep-updated'
+                      client_payload = @{
+                          repo = $env:DEP
+                          sha  = $sha
+                      }
+                  } | ConvertTo-Json -Compress
+                  Invoke-RestMethod -Uri "https://api.github.com/repos/HiltonRoscoe/$repo/dispatches" `
+                      -Headers $headers -Method Post -ContentType 'application/json' -Body $payload | Out-Null
+                  Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- dispatched ``HiltonRoscoe/$repo``"
+              }
+          }
