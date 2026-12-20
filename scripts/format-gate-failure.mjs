@@ -30,15 +30,23 @@ for (let i = 0; i < lines.length; i++) {
   const idx = lines[i].indexOf('=== GATE RESULT: FAIL ===');
   if (idx >= 0) {
     const block = [lines[i].slice(idx).trim()];
-    for (let j = i + 1; j < lines.length && block.length < 40; j++) {
+    for (let j = i + 1; j < lines.length; j++) {
       const l = lines[j];
-      if (/^\s*==>\s*expected:/.test(l) || /^\s*at\s+/.test(l) || l.startsWith('[INFO] Running ')) {
+      if (/^\s*==>\s*expected:/.test(l) || /^\s*at\s+/.test(l) || l.startsWith('[INFO] Running ') || l.includes('=== GATE RESULT:')) {
         break;
       }
       block.push(l);
       i = j;
     }
-    const text = block.join('\n').trim();
+    let failing = false;
+    const failures = block.slice(1).filter((l) => {
+      const result = l.match(/^\s*\S.*:\s*(PASS|FAIL)\b/);
+      if (result) failing = result[1] === 'FAIL';
+      else if (/^\s*---/.test(l)) failing = false;
+      return failing;
+    });
+    const text = [block[0], ...(failures.length > 0 ? failures : block.slice(1))]
+      .slice(0, 40).join('\n').trim();
     if (!seenBlocks.has(text)) {
       seenBlocks.add(text);
       gateBlocks.push(text);
